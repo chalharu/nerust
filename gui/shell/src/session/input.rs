@@ -836,6 +836,54 @@ impl SessionHandle {
             .collect()
     }
 
+    /// Event-ful release of every held key (disabled-surface gating):
+    /// releases travel through the OR machine so gameplay never sticks,
+    /// but pad edge state (`pressed`, `shortcut_held`, analogs) is
+    /// untouched. The blunt full clear this replaces wiped the pad's hold
+    /// on every keyboard event while paused, so a still-held trigger's
+    /// next falling sample reconstructed as a fresh press and refired its
+    /// shortcut: press to pause, release to resume. Keyboard-only holds
+    /// clear here; pad holds never do.
+    pub fn release_keyboard_presses(&mut self) {
+        let held: Vec<(SourceId, SourceButtonId)> = self
+            .input
+            .pressed
+            .extract_if(|(source, _)| *source == SourceId::KEYBOARD)
+            .collect();
+        if held.is_empty() {
+            return;
+        }
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!("gated key event releases {} held keys", held.len());
+        }
+        for (_, button) in held {
+            let SourceButtonId::Key(key) = button else {
+                continue;
+            };
+            // A gated hold must not strand its action unfireable: releases
+            // clear like any other release, mirroring the key release arm.
+            if let Some(action) = self.input.keys.shortcut_map.get(&key).copied() {
+                self.input.shortcut_held.remove(&action);
+            }
+            if let Some(&field) = self.input.keys.field_map.get(&key) {
+                let dpad =
+                    self.input
+                        .keys
+                        .source
+                        .get(&key)
+                        .copied()
+                        .and_then(|(attachment, control)| {
+                            crate::session::InputDept::dpad_for_assignment(
+                                &self.input.current_assignments,
+                                attachment,
+                                control,
+                            )
+                        });
+                self.commit_press(field, FieldSource::Key(key), dpad, false);
+            }
+        }
+    }
+
     /// Event-ful release of every held pad button (surface loss): releases
     /// travel through the OR machine so fields held by other sources stay
     /// asserted. Stick-derived holds release too, and stored analogs drop
@@ -1384,6 +1432,60 @@ mod tests {
         assert!(
             session
                 .handle_source_axis(pad, GamepadAxis::LeftTrigger, 0.95)
+                .is_some(),
+            "re-squeeze fires again"
+        );
+        session.clear_input();
+    }
+
+    #[test]
+    fn gated_key_events_keep_pad_trigger_edges() {
+        use nerust_input_traits::{GamepadAxis, StandardButton};
+        use nerust_settings_core::model::input::{ShortcutAction, ShortcutBinding};
+        // Press-pauses/release-resumes flap: a keyboard event arriving
+        // while paused (disabled surface) used to full-clear the input,
+        // so the still-held trigger's next falling sample reconstructed
+        // as a fresh press and refired the shortcut. Gated clears release
+        // keyboard holds only; the pad edge survives.
+        let mut session = crate::session::test_util::test_session();
+        session.note_pad_connected(11, "test-pad-11");
+        let pad = session.pad_source_for(11);
+        let mut next = session.settings_snapshot().clone();
+        next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
+            action: ShortcutAction::TogglePause,
+            key: None,
+            pads: vec![Some(StandardButton::LeftTrigger)],
+        }];
+        session.apply_settings(next).unwrap();
+        // Full pull fires once (pause on).
+        assert!(
+            session
+                .handle_source_axis(pad, GamepadAxis::LeftTrigger, 1.0)
+                .is_some(),
+            "full pull fires"
+        );
+        // An unrelated keyboard event on the disabled surface (pause)
+        // releases keyboard holds but must not re-arm the held trigger.
+        session.handle_keyboard_key(Key::Space, true);
+        session.handle_keyboard_key(Key::Space, false);
+        session.release_keyboard_presses();
+        // Falling but still-high sample: release-direction, not a press.
+        assert!(
+            session
+                .handle_source_axis(pad, GamepadAxis::LeftTrigger, 0.966)
+                .is_none(),
+            "falling sample stays silent after gated key events"
+        );
+        // Genuine release fires nothing and re-arms.
+        assert!(
+            session
+                .handle_source_axis(pad, GamepadAxis::LeftTrigger, 0.763)
+                .is_none(),
+            "release fires nothing"
+        );
+        assert!(
+            session
+                .handle_source_axis(pad, GamepadAxis::LeftTrigger, 1.0)
                 .is_some(),
             "re-squeeze fires again"
         );

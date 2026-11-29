@@ -377,7 +377,10 @@ impl KeyboardPort for SessionAdapter {
         }
         let shortcut = self.session.handle_keyboard_key(key, pressed);
         if !controller_enabled {
-            self.session.clear_input();
+            // Disabled-surface gating releases keyboard holds only. Pads
+            // keep their edge state: wiping it here re-armed streaming
+            // triggers as fresh presses (see `release_keyboard_presses`).
+            self.session.release_keyboard_presses();
         }
         shortcut
     }
