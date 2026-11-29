@@ -96,6 +96,9 @@ pub(super) struct CheckRow {
 pub(super) struct ControllerPage {
     pub label: String,
     pub slots: Vec<Keyed<ChoiceRow>>,
+    /// Slots visibility: the Shortcuts page owns no slots, so its empty
+    /// Repeat collapses instead of reserving space above the key table.
+    pub show_slots: Binding<bool>,
     pub keyboard_note: Binding<String>,
     /// Note visibility: the shortcuts page carries no note, so its label
     /// collapses instead of leaving an empty row above the key table.
@@ -434,6 +437,7 @@ pub(super) fn controllers_pages(
                 Store::new(
                     ControllerPage {
                         label: value.label.clone(),
+                        show_slots: Binding::constant(!slots.is_empty()),
                         slots,
                         keyboard_note: note.clone(),
                         show_note: note.clone().map(|text| !text.is_empty()),
@@ -460,6 +464,7 @@ pub(super) fn controllers_pages(
         Store::new(
             ControllerPage {
                 label: editor.tr(UiText::Shortcuts).get(),
+                show_slots: Binding::constant(false),
                 slots: Vec::new(),
                 keyboard_note: Binding::constant(String::new()),
                 show_note: Binding::constant(false),
@@ -1820,6 +1825,7 @@ mod tests {
                 "always-on keyboard note renders"
             );
             assert!(snapshot.show_note.get(), "machine note stays visible");
+            assert!(snapshot.show_slots.get(), "machine slots stay visible");
             assert!(snapshot.resets.is_empty(), "machine pages own no reset");
         }
         let shortcuts = trailing
@@ -1833,6 +1839,10 @@ mod tests {
             "shortcuts ride along as the last tab"
         );
         assert!(shortcuts.slots.is_empty(), "shortcuts own no slots");
+        assert!(
+            !shortcuts.show_slots.get(),
+            "empty shortcuts slots collapse instead of reserving space"
+        );
         assert!(
             !shortcuts.show_note.get(),
             "empty shortcuts note collapses instead of leaving a blank row"

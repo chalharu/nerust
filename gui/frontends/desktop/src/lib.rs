@@ -712,6 +712,7 @@ impl MainHost {
         let mut app = self.application.borrow_mut();
         let result = match cut {
             KeyboardShortcut::Session(ShortcutAction::TogglePause) => {
+                log::debug!("route_cut: TogglePause (paused={})", app.state().paused);
                 app.toggle_pause();
                 Ok(())
             }

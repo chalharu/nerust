@@ -412,6 +412,9 @@ impl SessionHandle {
                             .map(Self::shortcut_kind);
                     }
                 } else if let Some(action) = action {
+                    if log::log_enabled!(log::Level::Debug) {
+                        log::debug!("shortcut release: key {key:?} clears {action:?}");
+                    }
                     self.input.shortcut_held.remove(&action);
                 }
                 None
@@ -450,6 +453,11 @@ impl SessionHandle {
                             .map(Self::shortcut_kind);
                     }
                 } else if let Some(action) = action {
+                    if log::log_enabled!(log::Level::Debug) {
+                        log::debug!(
+                            "shortcut release: pad {source:?} {std_button:?} clears {action:?}"
+                        );
+                    }
                     self.input.shortcut_held.remove(&action);
                 }
                 None
@@ -461,7 +469,11 @@ impl SessionHandle {
     /// returns it; further presses while held suppress. Releases clear
     /// through the arms above, so one physical press never toggles twice.
     fn fire_shortcut(&mut self, action: ShortcutAction) -> bool {
-        self.input.shortcut_held.insert(action)
+        let fired = self.input.shortcut_held.insert(action);
+        if fired && log::log_enabled!(log::Level::Debug) {
+            log::debug!("shortcut fire: {action:?}");
+        }
+        fired
     }
 
     /// Full-press level turning a trigger into a digital press when the
@@ -557,6 +569,14 @@ impl SessionHandle {
         };
         if want == held {
             return None;
+        }
+        // Edge log for trigger-assigned shortcuts (pause chatter hunts):
+        // post-deadzone value with the press/release band decision, so a
+        // capture pinpoints whether a second fire rode a real re-crossing.
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!(
+                "trigger edge: {source:?} {axis:?} value={value:.3} held={held} want={want}"
+            );
         }
         self.handle_source_button(source, SourceButtonId::Pad(button), want)
     }
