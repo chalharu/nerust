@@ -265,6 +265,29 @@ impl SessionHandle {
             .collect()
     }
 
+    /// Live-connected pads for the settings dialog: session-order index,
+    /// descriptor, and USB vendor per pad. Disconnects drop from this
+    /// list (their order entry stays, so a reconnect reuses its index);
+    /// the dialog rebuilds its blocks from it on hotplug. Sorted by
+    /// session index so ranks never shuffle under the dialog.
+    pub fn live_pads(&self) -> Vec<(usize, String, Option<u16>)> {
+        let pads = &self.input.pads;
+        let mut live: Vec<(usize, String, Option<u16>)> = pads
+            .device_ids
+            .values()
+            .filter_map(|guid| {
+                let index = *pads.order_index.get(guid)?;
+                Some((
+                    index,
+                    pads.descriptor_order.get(index)?.clone(),
+                    pads.vendor_by_guid.get(guid).copied(),
+                ))
+            })
+            .collect();
+        live.sort_by_key(|(index, _, _)| *index);
+        live
+    }
+
     /// Move every entry keyed by `old` source to `new`: one drain per
     /// table instead of collect-remove-insert triple loops.
     fn migrate_source_entries(&mut self, old: SourceId, new: SourceId) {

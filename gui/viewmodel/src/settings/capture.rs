@@ -119,10 +119,11 @@ impl CaptureViewModel {
 }
 
 /// Prompt copy for one capture target: pad rows name what a press can
-/// claim, game rows with no keyboard connected name the dpad twin,
-/// everything else keeps the shared prompt. Pure over presence flags so
-/// both the viewmodel and the Android edge share one home; the viewmodel
-/// projection keeps the shared prompt until presence plumbing arrives.
+/// claim, shortcut rows take either column so the prompt invites both,
+/// game rows with no keyboard connected name the dpad twin, everything
+/// else keeps the shared prompt. Pure over presence flags so both the
+/// viewmodel and the Android edge share one home; the viewmodel
+/// projection keeps the per-target prompt without presence plumbing.
 pub fn prompt_for(
     target: &CaptureTarget,
     keyboards_present: bool,
@@ -130,6 +131,8 @@ pub fn prompt_for(
 ) -> UiText {
     if matches!(target, CaptureTarget::PadBinding { .. }) {
         UiText::CapturePromptPad
+    } else if matches!(target, CaptureTarget::Shortcut(_)) && gamepads_present {
+        UiText::CapturePromptKeyOrPad
     } else if matches!(target, CaptureTarget::Binding { .. })
         && !keyboards_present
         && gamepads_present
@@ -142,13 +145,16 @@ pub fn prompt_for(
 
 fn project_view(state: &super::EditorState) -> CaptureStateView {
     let i18n = super::state::display_i18n(state);
+    let prompt = state.capture_target.as_ref().map(|target| {
+        i18n.text(match target {
+            CaptureTarget::PadBinding { .. } => UiText::CapturePromptPad,
+            CaptureTarget::Shortcut(_) => UiText::CapturePromptKeyOrPad,
+            CaptureTarget::Binding { .. } => UiText::CapturePrompt,
+        })
+    });
     CaptureStateView {
         target: state.capture_target.clone(),
-        prompt: state
-            .capture_target
-            .as_ref()
-            .map(|_| i18n.text(UiText::CapturePrompt))
-            .unwrap_or_default(),
+        prompt: prompt.unwrap_or_default(),
     }
 }
 
@@ -214,7 +220,12 @@ mod tests {
         assert_eq!(prompt_for(&game, true, true), UiText::CapturePrompt);
         assert_eq!(prompt_for(&game, false, false), UiText::CapturePrompt);
         let shortcut = CaptureTarget::Shortcut(ShortcutAction::TogglePause);
-        assert_eq!(prompt_for(&shortcut, false, true), UiText::CapturePrompt);
+        assert_eq!(
+            prompt_for(&shortcut, false, true),
+            UiText::CapturePromptKeyOrPad
+        );
+        assert_eq!(prompt_for(&shortcut, true, false), UiText::CapturePrompt);
+        assert_eq!(prompt_for(&shortcut, false, false), UiText::CapturePrompt);
     }
 
     #[test]

@@ -630,15 +630,19 @@ pub(super) fn gamepads_blocks(
     pads.map(move |entries| {
         entries
             .into_iter()
-            .enumerate()
-            .map(|(pad, entry)| {
+            .map(|entry| {
                 let editor = editor.clone();
                 let capture = capture.clone();
                 let clear = clear.clone();
+                // Session index, never the display position: disconnects
+                // compact the list, but settings rows, mapping targets,
+                // and selection stores all key on the stable index.
+                let pad = entry.session;
                 let name = entry.name.clone();
                 let name_binding = editor.pads.bind(
                     move |pads| {
-                        pads.get(pad)
+                        pads.iter()
+                            .find(|entry| entry.session == pad)
                             .map(|entry| entry.name.clone())
                             .unwrap_or_default()
                     },
@@ -1017,9 +1021,14 @@ mod tests {
 
     /// Simulate enumeration: the headless adapter exposes no pads, so
     /// tests push the session list the live dialog snapshots at open.
+    /// Sessions 0 and 1, matching the old connection-order fixture.
     fn sync_test_pads(editor: &Rc<Editor>) {
         editor.sync_pads(
-            TEST_PAD_NAMES.iter().map(|name| name.to_string()).collect(),
+            TEST_PAD_NAMES
+                .iter()
+                .enumerate()
+                .map(|(session, name)| (session, name.to_string(), None))
+                .collect(),
             vec![None; TEST_PAD_NAMES.len()],
         );
     }
@@ -1333,9 +1342,9 @@ mod tests {
         // selection store, so the open console tab stays put.
         editor.sync_pads(
             vec![
-                "Alpha Pad".to_string(),
-                "Beta Pad".to_string(),
-                "Gamma Pad".to_string(),
+                (0, "Alpha Pad".to_string(), None),
+                (1, "Beta Pad".to_string(), None),
+                (2, "Gamma Pad".to_string(), None),
             ],
             vec![None, None, None],
         );
@@ -1348,8 +1357,9 @@ mod tests {
         );
     }
 
-    /// Hotplug while open adds a named block; an unnamed rank falls back
-    /// to the rank label instead of showing a stale name.
+    /// Hotplug while open adds a named block and drops it on disconnect;
+    /// an unnamed rank falls back to the rank label instead of showing
+    /// a stale name.
     #[test]
     fn gamepad_hotplug_adds_named_block_while_open() {
         let (editor, _adapter, _dir) = headless_editor();
@@ -1361,7 +1371,7 @@ mod tests {
             "dialog opens with no pads"
         );
         assert!(
-            editor.sync_pads(vec!["Hot Pad".to_string()], vec![None]),
+            editor.sync_pads(vec![(0, "Hot Pad".to_string(), None)], vec![None]),
             "connect reports a change"
         );
         let blocks = gamepads_blocks(&editor, &capture, &clear).get();
@@ -1369,10 +1379,16 @@ mod tests {
         assert_eq!(blocks[0].model.snapshot().label.get(), "Hot Pad");
         assert_eq!(blocks[0].model.snapshot().tab_label, "Hot Pad");
         assert!(
-            !editor.sync_pads(vec!["Hot Pad".to_string()], vec![None]),
+            !editor.sync_pads(vec![(0, "Hot Pad".to_string(), None)], vec![None]),
             "identical resync is a no-op"
         );
-        assert!(editor.sync_pads(vec![String::new()], vec![None]));
+        // Disconnect drops the block instead of stranding a stale entry.
+        assert!(editor.sync_pads(vec![], vec![None]));
+        assert!(
+            gamepads_blocks(&editor, &capture, &clear).get().is_empty(),
+            "disconnect removes the block"
+        );
+        assert!(editor.sync_pads(vec![(0, String::new(), None)], vec![None]));
         let blocks = gamepads_blocks(&editor, &capture, &clear).get();
         assert_eq!(
             blocks[0].model.snapshot().label.get(),
@@ -1381,6 +1397,28 @@ mod tests {
         );
     }
 
+    /// Disconnecting the selected pad falls the outer tab selection back
+    /// to the first live pad instead of stranding it on a removed block.
+    #[test]
+    fn gamepad_disconnect_resets_dangling_tab_selection() {
+        let (editor, _adapter, _dir) = headless_editor();
+        editor.sync_pads(
+            vec![
+                (0, "Alpha Pad".to_string(), None),
+                (1, "Beta Pad".to_string(), None),
+            ],
+            vec![None, None],
+        );
+        let _ = editor
+            .gamepads_page
+            .update(|page: &mut String| *page = "pad-1".to_string());
+        assert!(editor.sync_pads(vec![(0, "Alpha Pad".to_string(), None)], vec![None]));
+        assert_eq!(
+            editor.gamepads_page.with(|page| page.clone()),
+            "pad-0",
+            "selection falls back to the first live pad"
+        );
+    }
     /// Mapping rows name the connected pad's caps: a Sony pad shows its
     /// printed symbols, not the fallback diamond.
     #[test]
@@ -1390,7 +1428,10 @@ mod tests {
         let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
         let capture = noop_capture(&executor);
         let clear = noop_capture(&executor);
-        editor.sync_pads(vec!["Sony Pad".to_string()], vec![Some(SONY_VENDOR_ID)]);
+        editor.sync_pads(
+            vec![(0, "Sony Pad".to_string(), Some(SONY_VENDOR_ID))],
+            vec![Some(SONY_VENDOR_ID)],
+        );
         let blocks = gamepads_blocks(&editor, &capture, &clear).get();
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].model.snapshot().label.get(), "Sony Pad");
@@ -1407,6 +1448,64 @@ mod tests {
         assert!(
             values.iter().any(|value| value == "×"),
             "Sony South cap renders its symbol: {values:?}"
+        );
+        // The tab title already names the machine, so section subtitles
+        // name the driven player instead of repeating the system name.
+        let subtitles: Vec<String> = blocks[0]
+            .model
+            .snapshot()
+            .system_pages
+            .get()
+            .iter()
+            .flat_map(|page| page.model.snapshot().sections.get())
+            .map(|page| page.model.snapshot().label.get())
+            .collect();
+        assert!(
+            !subtitles.is_empty() && subtitles.iter().all(|label| label == "Player 1"),
+            "subtitles name the player, not the system: {subtitles:?}"
+        );
+    }
+
+    /// Shortcut rows accept controller buttons: arming a shortcut target
+    /// arms the pad poll, and the pressed button lands on the pad column
+    /// while the keyboard column is untouched.
+    #[test]
+    fn shortcut_capture_accepts_pad_button() {
+        use nerust_input_traits::StandardButton;
+        use nerust_settings_core::{editor::current_pad_binding, model::input::ShortcutAction};
+        let (editor, _adapter, _dir) = headless_editor();
+        let target = CaptureTarget::Shortcut(ShortcutAction::TogglePause);
+        assert!(!editor.pad_capture_armed(), "no target armed initially");
+        editor
+            .vm
+            .capture
+            .start_capture(target.clone())
+            .expect("shortcut capture starts");
+        assert!(
+            editor.pad_capture_armed(),
+            "shortcut targets arm the pad poll"
+        );
+        editor.vm.capture.cancel_capture();
+        assert!(!editor.pad_capture_armed(), "cancel disarms the pad poll");
+        editor
+            .vm
+            .capture
+            .start_capture(target.clone())
+            .expect("shortcut capture restarts");
+        editor.apply_captured_pad(StandardButton::South);
+        let snapshot = editor.vm.snapshot();
+        assert_eq!(
+            current_pad_binding(&snapshot, &target),
+            Some(StandardButton::South),
+            "pad press lands on the shortcut pad column"
+        );
+        assert!(
+            editor.vm.capture.view.get().target.is_none(),
+            "capture completes in one press"
+        );
+        assert!(
+            !editor.pad_capture_armed(),
+            "completion disarms the pad poll"
         );
     }
 

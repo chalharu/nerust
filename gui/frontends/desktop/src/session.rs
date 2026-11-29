@@ -64,11 +64,12 @@ impl SessionAdapter {
         self.session.pad_vendors()
     }
 
-    /// Session-order device names aligned with `pad_descriptors`, cloned
-    /// for the settings dialog snapshot. Ranks are stable: disconnects
-    /// keep their order entry, so a reconnect reuses its index.
-    pub(crate) fn pad_names(&self) -> Vec<String> {
-        self.session.pad_descriptors().to_vec()
+    /// Live-connected pads for the settings dialog: session-order index,
+    /// descriptor, and USB vendor. The dialog snapshots this at open and
+    /// refreshes it on hotplug; disconnects vanish, reconnects reuse
+    /// their stable index.
+    pub(crate) fn live_pads(&self) -> Vec<(usize, String, Option<u16>)> {
+        self.session.live_pads()
     }
 
     pub(crate) fn ppu_live_begin(

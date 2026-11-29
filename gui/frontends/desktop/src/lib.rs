@@ -691,11 +691,11 @@ impl MainHost {
         // pads gain a block (and names/layouts refresh) without reopening.
         // Skipped when the dialog is closed, and cheap when unchanged.
         if let Some(editor) = self.settings_editor.borrow().clone() {
-            let (names, vendors) = {
+            let (live, vendors) = {
                 let app = self.application.borrow();
-                (app.session().pad_names(), app.session().pad_vendors())
+                (app.session().live_pads(), app.session().pad_vendors())
             };
-            editor.sync_pads(names, vendors);
+            editor.sync_pads(live, vendors);
         }
         for cut in cuts {
             self.route_cut(Some(cut));

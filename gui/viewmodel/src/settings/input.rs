@@ -181,10 +181,15 @@ impl InputSettingsViewModel {
             });
         }
         drop(current);
-        (!rows.is_empty()).then(|| BindingSectionView {
-            label: view.label.clone(),
-            rows,
-        })
+        // The section lives inside its machine's tab, so the subtitle names
+        // the player this pad drives instead of repeating the system name
+        // the tab title already shows.
+        let label = match slot {
+            0 => i18n.text(UiText::PlayerOne).to_string(),
+            1 => i18n.text(UiText::PlayerTwo).to_string(),
+            _ => view.label.clone(),
+        };
+        (!rows.is_empty()).then(|| BindingSectionView { label, rows })
     }
 
     pub fn set_controller_slot(
@@ -274,7 +279,14 @@ pub(super) fn binding_value(
     i18n: I18n,
 ) -> BindingValueView {
     if state.capture_target.as_ref() == Some(target) {
-        BindingValueView::Capturing(i18n.text(UiText::CapturePrompt))
+        // Shortcut rows take either column, so the prompt invites both;
+        // game rows only ever take keys.
+        let prompt = if target.action().is_some() {
+            UiText::CapturePromptKeyOrPad
+        } else {
+            UiText::CapturePrompt
+        };
+        BindingValueView::Capturing(i18n.text(prompt))
     } else {
         // Shortcut rows show both columns (`Space / Guide` means either
         // triggers, not both together); a lone pad shows its own cap.
@@ -311,7 +323,7 @@ pub fn pad_binding_value(
     layout: PadLayout,
 ) -> BindingValueView {
     if state.capture_target.as_ref() == Some(target) {
-        BindingValueView::Capturing(i18n.text(UiText::CapturePrompt))
+        BindingValueView::Capturing(i18n.text(UiText::CapturePromptPad))
     } else {
         match current_pad_game_binding(&state.draft, target).or(default) {
             Some(button) => BindingValueView::Bound(
