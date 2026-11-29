@@ -2482,12 +2482,20 @@ fn pad_screen_sets_deadzone_triggers_and_resets() {
         snapshot.shared.input.gamepad.pad_ports[1].deadzone_percent,
         DEFAULT_DEADZONE_PERCENT
     );
-    // Stick/trigger routing is automatic now: no toggles on the pad
-    // screen, only the manual hat switch (defaults on).
+    // Stick/hat switches are manual per device (routing stays
+    // automatic): all three default on.
     assert!(snapshot.shared.input.gamepad.pad_ports[0].dpad_enabled);
     let dpad = set_with_pads(&mut snapshot, &pads, "pad.1.dpad", 0, 0);
     assert!(!snapshot.shared.input.gamepad.pad_ports[0].dpad_enabled);
     assert_eq!(row(&dpad, "pad.1.dpad").selected, 0);
+    assert!(snapshot.shared.input.gamepad.pad_ports[0].left_stick_enabled);
+    let left = set_with_pads(&mut snapshot, &pads, "pad.1.stick_left", 0, 0);
+    assert!(!snapshot.shared.input.gamepad.pad_ports[0].left_stick_enabled);
+    assert_eq!(row(&left, "pad.1.stick_left").selected, 0);
+    assert!(snapshot.shared.input.gamepad.pad_ports[0].right_stick_enabled);
+    let right = set_with_pads(&mut snapshot, &pads, "pad.1.stick_right", 0, 0);
+    assert!(!snapshot.shared.input.gamepad.pad_ports[0].right_stick_enabled);
+    assert_eq!(row(&right, "pad.1.stick_right").selected, 0);
     // Screen reset restores this pad's deadzone and hat switch, keeps
     // the player slot (the devices radio owns assignment, not this
     // screen).
@@ -2526,6 +2534,11 @@ fn pad_screen_sets_deadzone_triggers_and_resets() {
     assert!(
         snapshot.shared.input.gamepad.pad_ports[0].dpad_enabled,
         "pad reset restores the hat switch"
+    );
+    assert!(
+        snapshot.shared.input.gamepad.pad_ports[0].left_stick_enabled
+            && snapshot.shared.input.gamepad.pad_ports[0].right_stick_enabled,
+        "pad reset restores the stick switches"
     );
     assert_eq!(
         snapshot.shared.input.gamepad.pad_ports[0].slot,

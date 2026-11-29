@@ -265,11 +265,13 @@ struct InputDept {
     /// at every rebind, so hot paths read one vec, never the settings
     /// snapshot.
     pad_slot: Vec<Option<usize>>,
-    /// Per-pad stick deadzone (percent) and hat enable, snapshotted from
-    /// the settings table at every rebind. The hot axis/button paths read
-    /// this instead of chasing the settings snapshot per event.
+    /// Per-pad stick deadzone (percent), hat enable, and stick enables,
+    /// snapshotted from the settings table at every rebind. The hot
+    /// axis/button paths read this instead of chasing the settings
+    /// snapshot per event.
     pad_deadzone: Vec<u8>,
     pad_hat: Vec<bool>,
+    pad_stick: Vec<[bool; 2]>,
     /// Abstract→(attachment, control, dpad) routes for the live
     /// assignments, fused at every rebind. Press/release edges resolve
     /// here instead of walking the topology per edge.
@@ -306,6 +308,7 @@ impl InputDept {
             pad_slot: Vec::new(),
             pad_deadzone: Vec::new(),
             pad_hat: Vec::new(),
+            pad_stick: Vec::new(),
             abstract_route: HashMap::new(),
         }
     }
@@ -440,8 +443,8 @@ impl InputDept {
         }
     }
 
-    /// Refresh per-pad deadzones, hat switches, and abstract routes from
-    /// the live table and assignments. Runs on every rebind (settings
+    /// Refresh per-pad deadzones, hat/stick switches, and abstract routes
+    /// from the live table and assignments. Runs on every rebind (settings
     /// apply, system switch), never on the hot path: any table or
     /// assignment edit rebuilds (see `rebind_input`), so the cache cannot
     /// go stale between rebuilds.
@@ -462,11 +465,13 @@ impl InputDept {
             nerust_settings_core::model::input::DEFAULT_DEADZONE_PERCENT,
         );
         self.pad_hat.resize(width, true);
+        self.pad_stick.resize(width, [true; 2]);
         self.pad_slot.resize(width, None);
         let live = self.current_assignments.slots().len();
         for (index, port) in gamepad.pad_ports.iter().enumerate() {
             self.pad_deadzone[index] = port.deadzone_percent;
             self.pad_hat[index] = port.dpad_enabled;
+            self.pad_stick[index] = [port.left_stick_enabled, port.right_stick_enabled];
             self.pad_slot[index] = port.slot.filter(|_| live > 0).map(|s| s.min(live - 1));
         }
         const ABSTRACTS: [AbstractKey; 19] = {

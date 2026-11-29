@@ -216,6 +216,8 @@ pub struct PadPortView {
     pub port: Option<usize>,
     pub deadzone: u8,
     pub dpad_enabled: bool,
+    pub left_stick_enabled: bool,
+    pub right_stick_enabled: bool,
 }
 
 // ── Rumble & Motion ────────────────────────────────────────────────

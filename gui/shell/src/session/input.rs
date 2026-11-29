@@ -497,8 +497,22 @@ impl SessionHandle {
             .and_then(|i| self.input.pad_deadzone.get(i).copied())
             .unwrap_or(DEFAULT_DEADZONE_PERCENT)
             .clamp(0, DEADZONE_MAX_PERCENT);
-        let value =
-            apply_deadzone(value.clamp(-1.0, 1.0), f32::from(percent) / 100.0).clamp(-1.0, 1.0);
+        // A switched-off stick reads neutral: neither its axis nor its
+        // substitutes drive anything. Neutral (not skip) also releases a
+        // substitute held before the switch, so nothing strands.
+        let parked =
+            match axis {
+                GamepadAxis::LeftStickX | GamepadAxis::LeftStickY => index
+                    .is_some_and(|i| self.input.pad_stick.get(i).is_some_and(|stick| !stick[0])),
+                GamepadAxis::RightStickX | GamepadAxis::RightStickY => index
+                    .is_some_and(|i| self.input.pad_stick.get(i).is_some_and(|stick| !stick[1])),
+                GamepadAxis::LeftTrigger | GamepadAxis::RightTrigger => false,
+            };
+        let value = if parked {
+            0.0
+        } else {
+            apply_deadzone(value.clamp(-1.0, 1.0), f32::from(percent) / 100.0).clamp(-1.0, 1.0)
+        };
         self.input.analogs.insert((source, axis), value);
         self.sync_axis_substitute(source, axis, value, index, Some(slot));
         self.sync_trigger_button(source, axis, value)
@@ -2512,6 +2526,81 @@ mod tests {
             "stick substitutes ignore the hat switch"
         );
         session.clear_input();
+    }
+
+    #[test]
+    fn switched_off_stick_reads_neutral_without_stranding_substitutes() {
+        use nerust_input_traits::GamepadAxis;
+        let mut session = crate::session::test_util::test_session();
+        session.note_pad_connected(11, "test-pad-11");
+        let pad = session.pad_source_for(11);
+        // Sanity: the stick drives while on.
+        session.handle_source_axis(pad, GamepadAxis::LeftStickX, 0.8);
+        assert!(
+            session
+                .input
+                .analogs
+                .get(&(pad, GamepadAxis::LeftStickX))
+                .copied()
+                .unwrap_or(0.0)
+                > 0.0,
+            "switched-on stick records deflection"
+        );
+        // Switch the left stick off: the same tilt reads neutral, and a
+        // substitute held from the tilt above releases instead of
+        // stranding (neutral flows through the same release path).
+        let mut next = session.settings_snapshot().clone();
+        next.shared.input.gamepad.pad_ports[0].left_stick_enabled = false;
+        session.apply_settings(next).unwrap();
+        session.handle_source_axis(pad, GamepadAxis::LeftStickX, 0.8);
+        assert_eq!(
+            session.input.analogs.get(&(pad, GamepadAxis::LeftStickX)),
+            Some(&0.0),
+            "switched-off stick reads neutral"
+        );
+        assert!(
+            !session
+                .input
+                .axis_dpad
+                .keys()
+                .any(|(source, _)| *source == pad),
+            "no substitute strands after the switch"
+        );
+        // The right stick and the hat keep driving independently.
+        session.handle_source_axis(pad, GamepadAxis::RightStickX, 0.8);
+        assert!(
+            session
+                .input
+                .analogs
+                .get(&(pad, GamepadAxis::RightStickX))
+                .copied()
+                .unwrap_or(0.0)
+                > 0.0,
+            "the other stick is unaffected"
+        );
+        session.clear_input();
+    }
+
+    #[test]
+    fn live_pads_tracks_connects_and_disconnects() {
+        let mut session = crate::session::test_util::test_session();
+        assert!(session.live_pads().is_empty(), "no pads at boot");
+        session.note_pad_connected(11, "pad-a");
+        session.note_pad_connected(12, "pad-b");
+        session.note_pad_vendor(12, 0x054C);
+        let live = session.live_pads();
+        assert_eq!(live.len(), 2, "both connects list live");
+        assert_eq!(live[0].0, 0, "session order, not connect order");
+        assert_eq!(live[0].1, "pad-a");
+        assert_eq!(live[1], (1, "pad-b".to_string(), Some(0x054C)));
+        session.note_pad_disconnected(11);
+        let live = session.live_pads();
+        assert_eq!(live.len(), 1, "disconnect drops from the live list");
+        assert_eq!(live[0].0, 1, "the survivor keeps its session index");
+        session.note_pad_connected(13, "pad-a");
+        let live = session.live_pads();
+        assert_eq!(live.len(), 2, "reconnect lists again");
+        assert_eq!(live[0].0, 0, "reconnect reuses its stable index");
     }
 
     #[test]

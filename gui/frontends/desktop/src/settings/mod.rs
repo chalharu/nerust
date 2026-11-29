@@ -772,7 +772,9 @@ impl Editor {
             general_selection: self
                 .general_page
                 .bind(Clone::clone, Some(|page: &mut String, value| *page = value)),
-            controllers_pages: Binding::constant(layout::controllers_pages(self, &capture, &clear)),
+            controllers_pages: Binding::constant(layout::controllers_pages(
+                self, &capture, &clear, &reset,
+            )),
             controllers_selection: self
                 .controllers_page
                 .bind(Clone::clone, Some(|page: &mut String, value| *page = value)),
@@ -784,12 +786,6 @@ impl Editor {
             gamepads_selection: self
                 .gamepads_page
                 .bind(Clone::clone, Some(|page: &mut String, value| *page = value)),
-            shortcuts_page: layout::shortcuts_page(self, &capture, &clear),
-            shortcuts_resets: Binding::constant(vec![mk_reset(
-                "reset",
-                ResetScope::Shortcuts,
-                self.tr(UiText::ResetScreen),
-            )]),
             page: self
                 .page
                 .bind(Clone::clone, Some(|page: &mut String, value| *page = value)),
@@ -865,7 +861,6 @@ impl Editor {
                 tab_general: self.tr(UiText::General),
                 tab_controllers: self.tr(UiText::SectionControllers),
                 tab_gamepads: self.tr(UiText::Gamepads),
-                tab_shortcuts: self.tr(UiText::Shortcuts),
                 tab_notifications: self.tr(UiText::Notifications),
                 tab_advanced: self.tr(UiText::SectionAdvanced),
                 info: self.tr(UiText::NotificationInfo),
@@ -986,7 +981,6 @@ struct Labels {
     tab_general: Binding<String>,
     tab_controllers: Binding<String>,
     tab_gamepads: Binding<String>,
-    tab_shortcuts: Binding<String>,
     tab_notifications: Binding<String>,
     tab_advanced: Binding<String>,
     info: Binding<String>,
@@ -1071,8 +1065,6 @@ struct Presentation {
     systems_selection: Binding<String>,
     gamepads_blocks: Binding<Vec<panechord::Keyed<layout::GamepadBlock>>>,
     gamepads_selection: Binding<String>,
-    shortcuts_page: Binding<Vec<Keyed<layout::BindingPage>>>,
-    shortcuts_resets: Binding<Vec<Keyed<layout::ResetRow>>>,
     page: Binding<String>,
     status: Binding<String>,
     confirmation: Binding<bool>,
@@ -1728,11 +1720,6 @@ mod tests {
         );
         assert_eq!(rumble.rumble_strength.get(), 100.0);
         assert_eq!(
-            presentation.controllers_pages.get().len(),
-            editor.vm.inputs().len(),
-            "one controllers page per machine"
-        );
-        assert_eq!(
             presentation.systems_pages.get().len(),
             editor.vm.systems().len(),
             "one system page per machine"
@@ -1741,12 +1728,28 @@ mod tests {
             presentation.gamepads_blocks.get().is_empty(),
             "no backend pads enumerated in tests"
         );
+        let controllers = presentation.controllers_pages.get();
+        assert_eq!(
+            controllers.len(),
+            editor.vm.inputs().len() + 1,
+            "machine pages plus trailing shortcuts"
+        );
+        let shortcuts = controllers
+            .last()
+            .expect("shortcuts page builds")
+            .model
+            .snapshot();
+        assert_eq!(
+            shortcuts.label,
+            editor.tr(UiText::Shortcuts).get(),
+            "trailing tab names the shortcuts"
+        );
         assert!(
-            !presentation
-                .shortcuts_page
+            !shortcuts
+                .key_sections
                 .get()
                 .first()
-                .expect("shortcuts page builds")
+                .expect("shortcuts section builds")
                 .model
                 .snapshot()
                 .rows
@@ -1754,11 +1757,7 @@ mod tests {
                 .is_empty(),
             "shortcuts page exposes rows"
         );
-        assert_eq!(
-            presentation.controllers_pages.get().len(),
-            editor.vm.inputs().len(),
-            "one controllers page per machine"
-        );
+        assert_eq!(shortcuts.resets.len(), 1, "shortcuts carry reset");
         let general = editor.vm.general.view.get();
         assert_eq!(
             app.language

@@ -2,8 +2,10 @@ use super::{Editor, choice};
 #[cfg(test)]
 use nerust_gui_viewmodel::settings::dto::choice_position;
 use nerust_gui_viewmodel::settings::{
-    InputSettingsViewModel, SystemSettingsViewModel, ViewModelError,
-    dto::{BindingSectionView, BindingValueView, ChoiceView, GamepadTabView, GeneralView},
+    GamepadViewModel, InputSettingsViewModel, SystemSettingsViewModel, ViewModelError,
+    dto::{
+        BindingSectionView, BindingValueView, ChoiceView, GamepadTabView, GeneralView, PadPortView,
+    },
 };
 use nerust_input_traits::PadLayout;
 use nerust_settings_core::{
@@ -78,26 +80,30 @@ pub(super) struct CheckRow {
     pub checked: Binding<bool>,
 }
 
-/// One per-system controllers page: controller-type slots and keyboard
-/// mapping tables. The built-in keyboard always drives every port
-/// (routing enforced at rebuild), so this page owns no toggle and no
-/// port state; the static note says so. Gamepad-to-player assignment
-/// lives on the Gamepads page, one radio per pad. The machine's own
-/// settings fields (video filters, mapper variants) live on the
-/// Advanced tab's system pages, never here.
+/// One per-machine controllers page plus the trailing Shortcuts page:
+/// controller-type slots and keyboard mapping tables. The built-in
+/// keyboard always drives every port (routing enforced at rebuild), so
+/// a page owns no toggle and no port state; the static note says so.
+/// Gamepad-to-player assignment lives on the Gamepads page, one radio
+/// per pad. The machine's own settings fields (video filters, mapper
+/// variants) live on the Advanced tab's system pages, never here.
+/// Shortcuts ride along as the last tab (keyboard-driven global
+/// actions), carrying their own reset; machine pages own no reset.
 #[derive(Clone)]
 pub(super) struct ControllerPage {
     pub label: String,
     pub slots: Vec<Keyed<ChoiceRow>>,
     pub keyboard_note: Binding<String>,
     pub key_sections: Binding<Vec<Keyed<BindingPage>>>,
+    pub resets: Vec<Keyed<ResetRow>>,
 }
 
 /// One per-system settings page for the Advanced tab: the machine's
 /// own settings fields. A plain Repeat matches every other section's
 /// natural row heights (a fixed viewport would widen these rows);
-/// key tables live on the Controllers pages and resets are gone
-/// dialog-wide, so fields are all this page carries.
+/// key tables live on the Controllers pages, so fields are all this
+/// page carries (resets live on General/App, Controllers/Shortcuts,
+/// and the per-pad screens).
 #[derive(Clone)]
 pub(super) struct SystemPage {
     pub label: String,
@@ -158,6 +164,10 @@ pub(super) struct GamepadBlock {
     /// outside any step list must render instead of blank.
     pub deadzone: Binding<f64>,
     pub deadzone_label: Binding<String>,
+    /// Per-device enable rows: left stick, right stick, D-pad. Separate
+    /// rows so a worn stick parks without losing the hat, and vice versa.
+    pub stick_left: Option<Keyed<ChoiceRow>>,
+    pub stick_right: Option<Keyed<ChoiceRow>>,
     pub dpad: Option<Keyed<ChoiceRow>>,
     /// Per-system mapping tabs (NES/GBC/GBA...), replacing the old flat
     /// section list which grew the page without bound.
@@ -382,19 +392,23 @@ fn binding_sections(
     })
 }
 
-/// One per-system controllers page: slots and keyboard tables
-/// together so each machine's inputs live in exactly one place. Narrow
-/// subscriptions (one input view per page) keep unrelated edits —
-/// volume sliders, notifications — from re-cloning every key table.
+/// Machine controller pages plus the trailing Shortcuts page: slots
+/// and keyboard tables together so each machine's inputs live in
+/// exactly one place, with the keyboard-driven global actions as the
+/// last tab. Narrow subscriptions (one input view per page) keep
+/// unrelated edits — volume sliders, notifications — from re-cloning
+/// every key table.
 pub(super) fn controllers_pages(
     editor: &Rc<Editor>,
     capture: &Capture,
     clear: &Capture,
+    reset: &Reset,
 ) -> Vec<Keyed<ControllerPage>> {
     let vm = &editor.vm;
     let executor = editor.executor.clone();
     let note = editor.binding(vm.general.view.clone(), keyboard_note_text, None);
-    vm.inputs()
+    let mut pages: Vec<Keyed<ControllerPage>> = vm
+        .inputs()
         .iter()
         .map(|input| {
             let value = input.view.get();
@@ -409,12 +423,37 @@ pub(super) fn controllers_pages(
                         slots,
                         keyboard_note: note.clone(),
                         key_sections,
+                        resets: Vec::new(),
                     },
                     executor.clone(),
                 ),
             )
         })
-        .collect()
+        .collect();
+    let shortcuts_reset = Keyed::new(
+        "shortcuts-reset".to_string(),
+        Store::new(
+            ResetRow {
+                label: editor.tr(UiText::ResetScreen),
+                reset: reset(super::ResetScope::Shortcuts),
+            },
+            executor.clone(),
+        ),
+    );
+    pages.push(Keyed::new(
+        "shortcuts".to_string(),
+        Store::new(
+            ControllerPage {
+                label: editor.tr(UiText::Shortcuts).get(),
+                slots: Vec::new(),
+                keyboard_note: Binding::constant(String::new()),
+                key_sections: shortcuts_page(editor, capture, clear),
+                resets: vec![shortcuts_reset],
+            },
+            executor,
+        ),
+    ));
+    pages
 }
 
 /// One per-system settings page for the Advanced tab: the machine's
@@ -612,7 +651,7 @@ fn slot_rows_for_system(
 
 /// Pad blocks for the Gamepads page: one block per enumerated pad.
 /// Assignment is one radio per pad here (the Controllers pages own no
-/// port state); deadzone, D-pad source, and per-system mappings edit
+/// port state); deadzone, per-device switches, and per-system mappings edit
 /// in place. The outer list rebuilds when the session pad list changes
 /// (hotplug while open); per-pad inner bindings follow the view model
 /// live, and each pad's inner tab selection is Editor-owned so switching
@@ -661,7 +700,30 @@ pub(super) fn gamepads_blocks(
                 );
                 let assignment = pad_assignment_radio(&editor, pad);
                 let (deadzone, deadzone_label) = pad_deadzone_slider(&editor, pad);
-                let dpad = pad_dpad_row(&editor, pad);
+                let stick_left = pad_device_row(
+                    &editor,
+                    pad,
+                    "stick-left",
+                    UiText::LeftStick,
+                    |row| row.left_stick_enabled,
+                    GamepadViewModel::set_left_stick_enabled,
+                );
+                let stick_right = pad_device_row(
+                    &editor,
+                    pad,
+                    "stick-right",
+                    UiText::RightStick,
+                    |row| row.right_stick_enabled,
+                    GamepadViewModel::set_right_stick_enabled,
+                );
+                let dpad = pad_device_row(
+                    &editor,
+                    pad,
+                    "dpad",
+                    UiText::DpadSource,
+                    |row| row.dpad_enabled,
+                    GamepadViewModel::set_dpad_enabled,
+                );
                 let layout = PadLayout::for_vendor(entry.vendor);
                 let system_pages = pad_mapping_pages(&editor, pad, &capture, &clear, layout);
                 let system_selection = editor
@@ -676,6 +738,8 @@ pub(super) fn gamepads_blocks(
                             assignment: Some(assignment),
                             deadzone,
                             deadzone_label,
+                            stick_left: Some(stick_left),
+                            stick_right: Some(stick_right),
                             dpad: Some(dpad),
                             system_selection,
                             system_pages,
@@ -803,9 +867,18 @@ fn pad_deadzone_slider(editor: &Rc<Editor>, pad: usize) -> (Binding<f64>, Bindin
     (value, label)
 }
 
-/// D-pad source toggle as an On/Off choice row (the Desktop dialog has
-/// no switch widget; choice rows already carry change tracking).
-fn pad_dpad_row(editor: &Rc<Editor>, pad: usize) -> Keyed<ChoiceRow> {
+/// Per-device enable toggle as an On/Off choice row (the Desktop dialog
+/// has no switch widget; choice rows already carry change tracking).
+/// One row each for the left stick, the right stick, and the D-pad, so
+/// the old single "D-pad source" row no longer hides what it gates.
+fn pad_device_row(
+    editor: &Rc<Editor>,
+    pad: usize,
+    key: &str,
+    label: UiText,
+    read: impl Fn(&PadPortView) -> bool + 'static,
+    write: impl Fn(&GamepadViewModel, usize, bool) -> Result<(), ViewModelError> + 'static,
+) -> Keyed<ChoiceRow> {
     let vm = &editor.vm;
     let items: Binding<Vec<ChoiceView<bool>>> = editor.binding(
         vm.general.view.clone(),
@@ -832,20 +905,18 @@ fn pad_dpad_row(editor: &Rc<Editor>, pad: usize) -> Keyed<ChoiceRow> {
                 .pads
                 .iter()
                 .find(|row| row.index == pad)
-                .map(|row| row.dpad_enabled)
+                .map(&read)
                 .unwrap_or(true)
         },
-        Some(
-            Rc::new(move |enabled: bool| pads.set_dpad_enabled(pad, enabled))
-                as Rc<dyn Fn(bool) -> Result<(), ViewModelError>>,
-        ),
+        Some(Rc::new(move |enabled: bool| write(&pads, pad, enabled))
+            as Rc<dyn Fn(bool) -> Result<(), ViewModelError>>),
     );
     let selection = choice(items, selected);
     Keyed::new(
-        format!("pad-{pad}-dpad"),
+        format!("pad-{pad}-{key}"),
         Store::new(
             ChoiceRow {
-                label: editor.tr(UiText::DpadSource),
+                label: editor.tr(label),
                 choices: selection.items,
                 selected: selection.selected,
                 enabled: Binding::constant(true),
@@ -885,7 +956,7 @@ fn pad_mapping_pages(
         any = any.zip(&one).map(|_| ());
     }
     let vm = vm.clone();
-    let pages: Vec<Keyed<GamepadSystemPage>> = inputs
+    let mut pages: Vec<Keyed<GamepadSystemPage>> = inputs
         .into_iter()
         .enumerate()
         .map(|(index, input)| {
@@ -914,6 +985,24 @@ fn pad_mapping_pages(
             )
         })
         .collect();
+    // Trailing Shortcuts sub-tab, mirroring the Controllers page: the
+    // same global actions, captured here against this pad. The rows set
+    // the shared shortcut bindings (any assigned pad fires them), so
+    // every pad tab offers the identical list.
+    let shortcuts_label = I18n::new(crate::display_language(
+        editor.vm.general.view.get().language,
+    ))
+    .text(UiText::Shortcuts);
+    pages.push(Keyed::new(
+        format!("pad-{pad}-shortcuts"),
+        Store::new(
+            GamepadSystemPage {
+                label: shortcuts_label,
+                sections: shortcuts_page(editor, capture, clear),
+            },
+            editor.executor.clone(),
+        ),
+    ));
     Binding::constant(pages)
 }
 
@@ -937,7 +1026,10 @@ fn keyboard_sections(
 /// needed. The page store is built once — per-notify `Store::new` churn
 /// is gone — while the inner section binding keeps rows live.
 /// A one-item Repeat (not ContentControl) keeps the established
-/// item-template path; the reset button rides a sibling Repeat.
+/// item-template path.
+/// The section always renders under a Shortcuts tab (controllers or one
+/// pad's sub-tabs), so its subtitle is blanked: repeating the tab title
+/// would double-annotate every row block.
 pub(super) fn shortcuts_page(
     editor: &Rc<Editor>,
     capture: &Capture,
@@ -945,7 +1037,15 @@ pub(super) fn shortcuts_page(
 ) -> Binding<Vec<Keyed<BindingPage>>> {
     let vm = &editor.vm;
     let executor = editor.executor.clone();
-    let section = editor.binding(vm.shortcuts.view.clone(), |view| Some(view.clone()), None);
+    let section = editor.binding(
+        vm.shortcuts.view.clone(),
+        |view| {
+            let mut view = view.clone();
+            view.label = String::new();
+            Some(view)
+        },
+        None,
+    );
     let page = Keyed::new(
         "global".to_string(),
         Store::new(
@@ -1017,6 +1117,18 @@ mod tests {
         })
     }
 
+    /// Enabled no-op reset factory for layout-only tests.
+    fn noop_reset(executor: &Rc<dyn panechord::Executor>) -> Reset {
+        let flag = Store::new(String::new(), executor.clone());
+        Rc::new(move |_: crate::settings::ResetScope| {
+            flag.command(
+                |_: &String| true,
+                |_: &Store<String>, ()| {},
+                Binding::constant(()),
+            )
+        })
+    }
+
     const TEST_PAD_NAMES: [&str; 2] = ["Alpha Pad", "Beta Pad"];
 
     /// Simulate enumeration: the headless adapter exposes no pads, so
@@ -1043,7 +1155,7 @@ mod tests {
     }
 
     /// Gamepads blocks render one block per enumerated pad (assignment
-    /// radio, deadzone, D-pad source, per-system mappings), and writing
+    /// radio, deadzone, per-device switches, per-system mappings), and writing
     /// a row routes through the gamepad view model. Pre-backend
     /// enumeration is empty.
     #[test]
@@ -1082,21 +1194,19 @@ mod tests {
             snapshot.deadzone_label.get().contains("10"),
             "slider caption shows the percent"
         );
-        assert!(
-            !snapshot
-                .dpad
-                .as_ref()
-                .expect("dpad row builds")
-                .model
-                .snapshot()
-                .label
-                .get()
-                .is_empty()
-        );
-        assert_eq!(
-            snapshot.dpad.as_ref().expect("dpad row builds").key,
-            "pad-0-dpad"
-        );
+        // Per-device switches render one labeled row each, all on by
+        // default; keys stay stable for the surface backend.
+        for (field, key, want) in [
+            (&snapshot.stick_left, "pad-0-stick-left", "Left stick"),
+            (&snapshot.stick_right, "pad-0-stick-right", "Right stick"),
+            (&snapshot.dpad, "pad-0-dpad", "D-pad"),
+        ] {
+            let row = field.as_ref().expect("device row builds").model.snapshot();
+            assert!(!row.label.get().is_empty());
+            assert_eq!(row.label.get(), want);
+            assert_eq!(field.as_ref().expect("device row builds").key, key);
+            assert_eq!(row.selected.get(), "1", "devices default on");
+        }
         // Reassigning to player 2 parks rivals: the radio re-reads there.
         editor
             .vm
@@ -1139,7 +1249,8 @@ mod tests {
     }
 
     /// Pad system tabs: one tab per machine in input order, each carrying
-    /// that system's live mapping sections.
+    /// that system's live mapping sections, plus a trailing Shortcuts
+    /// tab with the shared global actions.
     #[test]
     fn gamepad_system_tabs_list_per_machine_sections() {
         let (editor, _adapter, _dir) = headless_editor();
@@ -1148,12 +1259,13 @@ mod tests {
         let clear = noop_capture(&executor);
         let blocks = test_blocks(&editor, &capture, &clear);
         let snapshot = blocks[0].model.snapshot();
-        let expected: Vec<String> = editor
+        let mut expected: Vec<String> = editor
             .vm
             .inputs()
             .iter()
             .map(|input| input.display_name().to_string())
             .collect();
+        expected.push(editor.tr(UiText::Shortcuts).get());
         assert!(!expected.is_empty(), "test factories provide machines");
         let pages = snapshot.system_pages.get();
         assert_eq!(
@@ -1162,12 +1274,12 @@ mod tests {
                 .map(|page| page.model.snapshot().label.clone())
                 .collect::<Vec<_>>(),
             expected,
-            "one tab per machine, in input order"
+            "machine tabs in input order plus trailing shortcuts"
         );
         assert!(
             pages
                 .iter()
-                .all(|page| page.key.starts_with("pad-0-system-")),
+                .all(|page| page.key.starts_with("pad-0-system-") || page.key == "pad-0-shortcuts"),
             "system tab keys stay stable across rebuilds"
         );
         assert!(
@@ -1449,8 +1561,9 @@ mod tests {
             values.iter().any(|value| value == "×"),
             "Sony South cap renders its symbol: {values:?}"
         );
-        // The tab title already names the machine, so section subtitles
-        // name the driven player instead of repeating the system name.
+        // The tab title already names the machine, so machine subtitles
+        // name the driven player; the trailing shortcuts page blanks its
+        // subtitle instead of repeating its own tab title.
         let subtitles: Vec<String> = blocks[0]
             .model
             .snapshot()
@@ -1461,8 +1574,15 @@ mod tests {
             .map(|page| page.model.snapshot().label.get())
             .collect();
         assert!(
-            !subtitles.is_empty() && subtitles.iter().all(|label| label == "Player 1"),
-            "subtitles name the player, not the system: {subtitles:?}"
+            !subtitles.is_empty()
+                && subtitles
+                    .iter()
+                    .all(|label| label == "Player 1" || label.is_empty()),
+            "subtitles name the player or stay blank, never the system: {subtitles:?}"
+        );
+        assert!(
+            subtitles.iter().any(|label| label.is_empty()),
+            "shortcuts page blanks its repeated title: {subtitles:?}"
         );
     }
 
@@ -1509,24 +1629,26 @@ mod tests {
         );
     }
 
-    /// Controllers pages are per-system: controller-type slots,
-    /// keyboard mapping tables, and the static always-on keyboard
-    /// note. Machine settings fields live on the Advanced tab's system
-    /// pages, never here. No port state lives here (gamepad assignment
-    /// lives on the Gamepads page) and no page carries a reset.
+    /// Controllers pages are per-system (controller-type slots,
+    /// keyboard mapping tables, static always-on keyboard note) plus a
+    /// trailing Shortcuts page for the keyboard-driven global actions.
+    /// Machine settings fields live on the Advanced tab's system pages,
+    /// never here. No port state lives here (gamepad assignment lives on
+    /// the Gamepads page); only the shortcuts page carries a reset.
     #[test]
     fn controllers_pages_list_per_system_slots_and_keys() {
         let (editor, _adapter, _dir) = headless_editor();
         let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
         let capture = noop_capture(&executor);
         let clear = noop_capture(&executor);
-        let pages = controllers_pages(&editor, &capture, &clear);
+        let pages = controllers_pages(&editor, &capture, &clear, &noop_reset(&executor));
         assert_eq!(
             pages.len(),
-            editor.vm.inputs().len(),
-            "one page per machine"
+            editor.vm.inputs().len() + 1,
+            "one page per machine plus shortcuts"
         );
-        for page in &pages {
+        let (machines, trailing) = pages.split_at(pages.len() - 1);
+        for page in machines {
             let snapshot = page.model.snapshot();
             assert!(!snapshot.label.is_empty());
             assert!(
@@ -1554,7 +1676,20 @@ mod tests {
                 !snapshot.keyboard_note.get().is_empty(),
                 "always-on keyboard note renders"
             );
+            assert!(snapshot.resets.is_empty(), "machine pages own no reset");
         }
+        let shortcuts = trailing
+            .first()
+            .expect("trailing shortcuts page")
+            .model
+            .snapshot();
+        assert_eq!(
+            shortcuts.label,
+            editor.tr(UiText::Shortcuts).get(),
+            "shortcuts ride along as the last tab"
+        );
+        assert!(shortcuts.slots.is_empty(), "shortcuts own no slots");
+        assert_eq!(shortcuts.resets.len(), 1, "shortcuts carry reset");
         // Slot writes route through the input view model.
         let slot = pages
             .iter()
@@ -1674,11 +1809,11 @@ mod tests {
         let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
         let capture = noop_capture(&executor);
         let clear = noop_capture(&executor);
-        let controllers = controllers_pages(&editor, &capture, &clear);
+        let controllers = controllers_pages(&editor, &capture, &clear, &noop_reset(&executor));
         assert_eq!(
             controllers.len(),
-            editor.vm.inputs().len(),
-            "one controllers page per machine"
+            editor.vm.inputs().len() + 1,
+            "machine pages plus trailing shortcuts"
         );
         // Every machine slot lands on its own controllers page.
         let mut slot_total = 0;
@@ -2002,7 +2137,7 @@ mod tests {
         let capture = noop_capture(&executor);
         let clear = noop_capture(&executor);
         let mut seen_pages = std::collections::BTreeSet::new();
-        for page in &controllers_pages(&editor, &capture, &clear) {
+        for page in &controllers_pages(&editor, &capture, &clear, &noop_reset(&executor)) {
             assert!(
                 seen_pages.insert(page.key.clone()),
                 "duplicate controllers page key {}",

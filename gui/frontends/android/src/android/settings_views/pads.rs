@@ -105,9 +105,8 @@ fn pad_rank_section(
             i18n.text(UiText::NotAssigned),
         ),
     };
-    // Only the hat stays manual (sticks and triggers follow the live
-    // console automatically): off parks the hat while stick driving
-    // continues through substitutes.
+    // Each device carries its own switches: the hat plus both sticks.
+    // A switched-off device reads neutral while the rest keeps driving.
     let mut rows = vec![
         slot_row,
         number_row(
@@ -122,6 +121,20 @@ fn pad_rank_section(
             i64::from(DEADZONE_STEPS[0]),
             i64::from(DEADZONE_STEPS[DEADZONE_STEPS.len() - 1]),
             "%".to_string(),
+        ),
+        toggle_row(
+            &format!("{pad_id}.stick_left"),
+            i18n.text(UiText::LeftStick),
+            i18n.text(UiText::DescStick),
+            i18n,
+            port.is_none_or(|pad| pad.left_stick_enabled),
+        ),
+        toggle_row(
+            &format!("{pad_id}.stick_right"),
+            i18n.text(UiText::RightStick),
+            i18n.text(UiText::DescStick),
+            i18n,
+            port.is_none_or(|pad| pad.right_stick_enabled),
         ),
         toggle_row(
             &format!("{pad_id}.dpad"),

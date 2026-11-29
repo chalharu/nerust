@@ -91,6 +91,30 @@ impl GamepadViewModel {
         })
     }
 
+    /// Stick enables for one pad: `false` parks the stick neutral (no
+    /// axis, no substitutes), `true` restores it. Same guard as the port
+    /// setter.
+    pub fn set_left_stick_enabled(
+        &self,
+        pad: usize,
+        enabled: bool,
+    ) -> Result<(), super::editor::ViewModelError> {
+        self.update_pad(pad, |ports, pad| {
+            ports[pad].left_stick_enabled = enabled;
+        })
+    }
+
+    /// Right-stick twin of [`Self::set_left_stick_enabled`].
+    pub fn set_right_stick_enabled(
+        &self,
+        pad: usize,
+        enabled: bool,
+    ) -> Result<(), super::editor::ViewModelError> {
+        self.update_pad(pad, |ports, pad| {
+            ports[pad].right_stick_enabled = enabled;
+        })
+    }
+
     /// One write to a pad's port state; open tables grow on demand so
     /// a newly connected pad is configurable the moment its screen
     /// exists. Both setters share the growth so neither duplicates it.
@@ -126,6 +150,8 @@ fn project_view(state: &super::EditorState) -> GamepadTabView {
                     port: port.slot,
                     deadzone: port.deadzone_percent,
                     dpad_enabled: port.dpad_enabled,
+                    left_stick_enabled: port.left_stick_enabled,
+                    right_stick_enabled: port.right_stick_enabled,
                 }
             })
             .collect(),

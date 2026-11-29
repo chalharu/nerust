@@ -37,10 +37,10 @@ pub struct GamepadSettings {
     pub pad_ports: Vec<PadPort>,
 }
 
-/// One connection-order pad: its player slot, hat switch, and stick
-/// deadzone. Stick/trigger routing is automatic (see the session input
-/// policy): digital-only consoles get stick substitutes and trigger
-/// doubling, analog consoles take the raw axes.
+/// One connection-order pad: its player slot, per-device switches,
+/// and stick deadzone. Stick/trigger routing is automatic (see the
+/// session input policy): digital-only consoles get stick substitutes
+/// and trigger doubling, analog consoles take the raw axes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PadPort {
@@ -51,6 +51,13 @@ pub struct PadPort {
     /// missing the field): the pad screen parks it when off.
     #[serde(default = "default_dpad_enabled")]
     pub dpad_enabled: bool,
+    /// Stick enables per pad. True by default (and for old saves missing
+    /// the fields): a switched-off stick reads neutral, so neither its
+    /// axis nor its dpad substitutes drive anything.
+    #[serde(default = "default_stick_enabled")]
+    pub left_stick_enabled: bool,
+    #[serde(default = "default_stick_enabled")]
+    pub right_stick_enabled: bool,
 }
 
 fn default_pad_deadzone() -> u8 {
@@ -61,12 +68,18 @@ fn default_dpad_enabled() -> bool {
     true
 }
 
+fn default_stick_enabled() -> bool {
+    true
+}
+
 impl Default for PadPort {
     fn default() -> Self {
         Self {
             slot: None,
             deadzone_percent: DEFAULT_DEADZONE_PERCENT,
             dpad_enabled: true,
+            left_stick_enabled: true,
+            right_stick_enabled: true,
         }
     }
 }
@@ -79,11 +92,15 @@ impl Default for GamepadSettings {
                     slot: Some(0),
                     deadzone_percent: DEFAULT_DEADZONE_PERCENT,
                     dpad_enabled: true,
+                    left_stick_enabled: true,
+                    right_stick_enabled: true,
                 },
                 PadPort {
                     slot: Some(1),
                     deadzone_percent: DEFAULT_DEADZONE_PERCENT,
                     dpad_enabled: true,
+                    left_stick_enabled: true,
+                    right_stick_enabled: true,
                 },
                 PadPort::default(),
                 PadPort::default(),
@@ -419,10 +436,14 @@ mod tests {
         assert_eq!(gamepad.pad_ports[0].slot, Some(0));
         assert_eq!(gamepad.pad_ports[1].slot, Some(1));
         assert_eq!(gamepad.pad_ports[2].slot, None);
-        // Old saves lack the hat field: it migrates on.
+        // Old saves lack the device flags: they migrate on.
         let migrated: super::PadPort =
             serde_json::from_str(r#"{"slot": 0}"#).expect("old save parses");
         assert!(migrated.dpad_enabled, "missing hat flag defaults on");
+        assert!(
+            migrated.left_stick_enabled && migrated.right_stick_enabled,
+            "missing stick flags default on"
+        );
     }
 
     #[test]
