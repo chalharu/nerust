@@ -228,6 +228,7 @@ templates:
           item_template: choice_row
         - type: Label
           id: keyboard_note
+          visible: {bind: {path: show_note, source: External}}
           text: {bind: {path: keyboard_note, source: External}}
         - type: Repeat
           id: controller_keys

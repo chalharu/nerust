@@ -97,6 +97,9 @@ pub(super) struct ControllerPage {
     pub label: String,
     pub slots: Vec<Keyed<ChoiceRow>>,
     pub keyboard_note: Binding<String>,
+    /// Note visibility: the shortcuts page carries no note, so its label
+    /// collapses instead of leaving an empty row above the key table.
+    pub show_note: Binding<bool>,
     pub key_sections: Binding<Vec<Keyed<BindingPage>>>,
     pub resets: Vec<Keyed<ResetRow>>,
 }
@@ -433,6 +436,7 @@ pub(super) fn controllers_pages(
                         label: value.label.clone(),
                         slots,
                         keyboard_note: note.clone(),
+                        show_note: note.clone().map(|text| !text.is_empty()),
                         key_sections,
                         resets: Vec::new(),
                     },
@@ -458,6 +462,7 @@ pub(super) fn controllers_pages(
                 label: editor.tr(UiText::Shortcuts).get(),
                 slots: Vec::new(),
                 keyboard_note: Binding::constant(String::new()),
+                show_note: Binding::constant(false),
                 key_sections: shortcuts_page(editor, capture, clear),
                 resets: vec![shortcuts_reset],
             },
@@ -1814,6 +1819,7 @@ mod tests {
                 !snapshot.keyboard_note.get().is_empty(),
                 "always-on keyboard note renders"
             );
+            assert!(snapshot.show_note.get(), "machine note stays visible");
             assert!(snapshot.resets.is_empty(), "machine pages own no reset");
         }
         let shortcuts = trailing
@@ -1827,6 +1833,10 @@ mod tests {
             "shortcuts ride along as the last tab"
         );
         assert!(shortcuts.slots.is_empty(), "shortcuts own no slots");
+        assert!(
+            !shortcuts.show_note.get(),
+            "empty shortcuts note collapses instead of leaving a blank row"
+        );
         assert_eq!(shortcuts.resets.len(), 1, "shortcuts carry reset");
         // Slot writes route through the input view model.
         let slot = pages

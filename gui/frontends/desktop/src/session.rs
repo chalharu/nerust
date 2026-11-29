@@ -262,7 +262,10 @@ impl SessionAdapter {
         self.rumble_edge
             .sync(self.session.rumble_intensity(), &mut *self.rumble_sink);
         if !self.loaded() || self.metrics().paused {
-            self.session.clear_input();
+            // Suspended frames clear level state only: gameplay fields go
+            // neutral, but held inputs stay held so streaming axes never
+            // refire as fresh presses.
+            self.session.clear_fields_while_suspended();
         }
         (captured, cuts)
     }

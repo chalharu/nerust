@@ -867,6 +867,23 @@ impl SessionHandle {
         }
     }
 
+    /// Level-state clear for suspended frames (pause, dialog, unload):
+    /// gameplay fields go neutral, but edge and suppression state
+    /// (`pressed`, `shortcut_held`) stays. The per-frame suspend path
+    /// must not look like a release: wiping edge state while a trigger
+    /// is still held turns its next streaming axis event into a fresh
+    /// press, flapping the shortcut every frame. Full resets (focus
+    /// loss, loads) keep `clear_input`: releases may have been missed
+    /// there, so stale holds must go.
+    pub fn clear_fields_while_suspended(&mut self) {
+        self.input.analogs.clear();
+        self.input.axis_dpad.clear();
+        self.input.press_state.clear();
+        if let Some(gui_input) = self.emu.input_mut() {
+            gui_input.clear();
+        }
+    }
+
     pub fn rebuild_key_field_map(&mut self) {
         let system = self
             .active_system_id_box()
@@ -1299,6 +1316,56 @@ mod tests {
                 .handle_source_button(pad, SourceButtonId::Pad(StandardButton::Guide), true)
                 .is_none(),
             "unassigned pads never fire shortcuts"
+        );
+        session.clear_input();
+    }
+
+    #[test]
+    fn held_trigger_survives_suspended_clears_without_refiring() {
+        use nerust_input_traits::{GamepadAxis, StandardButton};
+        use nerust_settings_core::model::input::{ShortcutAction, ShortcutBinding};
+        let mut session = crate::session::test_util::test_session();
+        session.note_pad_connected(11, "test-pad-11");
+        let pad = session.pad_source_for(11);
+        let mut next = session.settings_snapshot().clone();
+        next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
+            action: ShortcutAction::TogglePause,
+            key: None,
+            pads: vec![Some(StandardButton::LeftTrigger)],
+        }];
+        session.apply_settings(next).unwrap();
+        // Squeeze fires once.
+        assert!(
+            session
+                .handle_source_axis(pad, GamepadAxis::LeftTrigger, 0.95)
+                .is_some(),
+            "full squeeze fires"
+        );
+        // Suspended frames (pause, dialog) clear level state every tick
+        // but must not look like releases: the still-held pull streaming
+        // more axis events fires nothing further.
+        for _ in 0..3 {
+            session.clear_fields_while_suspended();
+            assert!(
+                session
+                    .handle_source_axis(pad, GamepadAxis::LeftTrigger, 0.95)
+                    .is_none(),
+                "held pull stays silent across suspended clears"
+            );
+        }
+        // Release then squeeze again: a genuine new press fires once.
+        assert!(
+            session
+                .handle_source_axis(pad, GamepadAxis::LeftTrigger, 0.0)
+                .is_none(),
+            "release fires nothing"
+        );
+        session.clear_fields_while_suspended();
+        assert!(
+            session
+                .handle_source_axis(pad, GamepadAxis::LeftTrigger, 0.95)
+                .is_some(),
+            "re-squeeze fires again"
         );
         session.clear_input();
     }
