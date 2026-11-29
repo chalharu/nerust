@@ -741,15 +741,60 @@ mod tests {
         use nerust_settings_core::model::input::{ShortcutAction, ShortcutBinding};
         let (mut adapter, _dir) = test_fixture::loaded_adapter();
         let mut next = adapter.settings().clone();
-        next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
-            action: ShortcutAction::TogglePause,
-            key: None,
-            pads: vec![Some(StandardButton::RightTrigger)],
-        }];
+        // Two actions on two triggers: the edge machinery is
+        // action-agnostic, so a non-pause shortcut rides the same proof.
+        next.shared.input.shortcuts.keyboard = vec![
+            ShortcutBinding {
+                action: ShortcutAction::TogglePause,
+                key: None,
+                pads: vec![Some(StandardButton::RightTrigger)],
+            },
+            ShortcutBinding {
+                action: ShortcutAction::Reset,
+                key: None,
+                pads: vec![Some(StandardButton::LeftTrigger)],
+            },
+        ];
         adapter
             .apply_settings(next)
-            .expect("rebind trigger to pause");
+            .expect("rebind triggers to shortcuts");
         adapter.handle_mut().note_pad_connected(11, "test-pad-11");
+        // Reset fires on the left trigger while running ...
+        let lt_press = GamepadEvent::Axis {
+            axis: GamepadAxis::LeftTrigger,
+            value: 1.0,
+        };
+        assert!(
+            adapter
+                .handle_mut()
+                .apply_gamepad_event(11, lt_press)
+                .is_some(),
+            "second action fires"
+        );
+        adapter.pause();
+        let lt_falling = GamepadEvent::Axis {
+            axis: GamepadAxis::LeftTrigger,
+            value: 0.937,
+        };
+        assert!(
+            adapter
+                .handle_mut()
+                .apply_gamepad_event(11, lt_falling)
+                .is_none(),
+            "second action stays silent across the pause transition"
+        );
+        let lt_release = GamepadEvent::Axis {
+            axis: GamepadAxis::LeftTrigger,
+            value: 0.488,
+        };
+        assert!(
+            adapter
+                .handle_mut()
+                .apply_gamepad_event(11, lt_release)
+                .is_none(),
+            "second-action release fires nothing"
+        );
+        adapter.resume();
         let press = GamepadEvent::Axis {
             axis: GamepadAxis::RightTrigger,
             value: 1.0,
