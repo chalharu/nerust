@@ -385,9 +385,16 @@ impl SessionHandle {
         pressed: bool,
     ) -> Option<KeyboardShortcut> {
         let first_press = if pressed {
-            self.input.pressed.insert((source, button))
+            let fresh = self.input.pressed.insert((source, button));
+            if log::log_enabled!(log::Level::Debug) {
+                log::debug!("pressed insert: {source:?} {button:?} fresh={fresh}");
+            }
+            fresh
         } else {
-            self.input.pressed.remove(&(source, button));
+            let had = self.input.pressed.remove(&(source, button));
+            if log::log_enabled!(log::Level::Debug) {
+                log::debug!("pressed remove: {source:?} {button:?} had={had}");
+            }
             false
         };
 
@@ -895,7 +902,11 @@ impl SessionHandle {
     /// asserted. Stick-derived holds release too, and stored analogs drop
     /// (only pads ever store them; keyboards have no axis path).
     pub fn release_pad_presses(&mut self) {
-        for (source, button) in Self::pad_holds(&self.input.pressed) {
+        let holders = Self::pad_holds(&self.input.pressed);
+        if log::log_enabled!(log::Level::Debug) && !holders.is_empty() {
+            log::debug!("release_pad_presses drops {} pad holds", holders.len());
+        }
+        for (source, button) in holders {
             self.input
                 .pressed
                 .remove(&(source, SourceButtonId::Pad(button)));
@@ -930,7 +941,11 @@ impl SessionHandle {
         }
     }
 
+    #[track_caller]
     pub fn clear_input(&mut self) {
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!("clear_input (full) from {}", std::panic::Location::caller());
+        }
         self.input.pressed.clear();
         self.input.analogs.clear();
         self.input.axis_dpad.clear();
