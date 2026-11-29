@@ -490,7 +490,13 @@ pub(super) struct WireTarget {
 /// decodes the row string once per command.
 pub(super) fn encode_target(target: &CaptureTarget) -> String {
     if let Some(action) = target.action() {
-        return serde_json::json!({"action": action}).to_string();
+        let mut value = serde_json::json!({"action": action});
+        // Per-pad shortcut rows name their pad; the global keyboard row
+        // leaves it out.
+        if let Some(pad) = target.pad() {
+            value["pad"] = pad.into();
+        }
+        return value.to_string();
     }
     // Bindings and overrides share the shape; overrides add the pad.
     let mut value = serde_json::json!({

@@ -366,7 +366,7 @@ mod tests {
                 keyboard: vec![ShortcutBinding {
                     action: ShortcutAction::TogglePause,
                     key: Some(Key::Space),
-                    pad: None,
+                    pads: Vec::new(),
                 }],
             },
         };

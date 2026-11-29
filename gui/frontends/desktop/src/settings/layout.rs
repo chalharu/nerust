@@ -288,7 +288,12 @@ fn hex_bytes(text: &str) -> String {
 
 fn target_key(target: &CaptureTarget) -> String {
     if let Some(action) = target.action() {
-        return hex_bytes(&format!("shortcut_{action:?}"));
+        // Per-pad shortcut rows share the action with the keyboard row,
+        // so the pad rides the key: distinct rows, distinct keys.
+        return match target.pad() {
+            Some(pad) => hex_bytes(&format!("shortcut_pad{pad}_{action:?}")),
+            None => hex_bytes(&format!("shortcut_{action:?}")),
+        };
     }
     // Bindings and per-pad overrides share the length-prefixed identity;
     // overrides prefix the pad. Shortcuts return above.
@@ -945,7 +950,8 @@ fn pad_mapping_pages(
     // Shared refresh root: legs project real values (never unit), so
     // `distinct` lets genuine pad/port edits through while unrelated
     // edits stay silent. Pad writes change pad tables (not keyboard
-    // sections), hence the pad_bindings leg.
+    // sections), hence the pad_bindings leg; shortcut captures and
+    // commits re-project the shortcuts view, hence that leg.
     let mut any = editor
         .binding(vm.gamepads.view.clone(), |view| view.pads.clone(), None)
         .map(|_| ());
@@ -955,6 +961,10 @@ fn pad_mapping_pages(
             .map(|_| ());
         any = any.zip(&one).map(|_| ());
     }
+    let shortcuts_leg = editor
+        .binding(vm.shortcuts.view.clone(), |view| view.clone(), None)
+        .map(|_| ());
+    any = any.zip(&shortcuts_leg).map(|_| ());
     let vm = vm.clone();
     let mut pages: Vec<Keyed<GamepadSystemPage>> = inputs
         .into_iter()
@@ -986,19 +996,26 @@ fn pad_mapping_pages(
         })
         .collect();
     // Trailing Shortcuts sub-tab, mirroring the Controllers page: the
-    // same global actions, captured here against this pad. The rows set
-    // the shared shortcut bindings (any assigned pad fires them), so
-    // every pad tab offers the identical list.
+    // same global actions, each showing and capturing this pad's own
+    // button. Bindings are per-pad, so every pad tab offers its own
+    // column of the same rows.
     let shortcuts_label = I18n::new(crate::display_language(
         editor.vm.general.view.get().language,
     ))
     .text(UiText::Shortcuts);
+    let shortcuts_vm = editor.vm.shortcuts.clone();
+    let shortcuts_section = any.clone().map(move |_| {
+        vec![BindingSectionView {
+            label: String::new(),
+            rows: shortcuts_vm.pad_rows(pad, layout),
+        }]
+    });
     pages.push(Keyed::new(
         format!("pad-{pad}-shortcuts"),
         Store::new(
             GamepadSystemPage {
                 label: shortcuts_label,
-                sections: shortcuts_page(editor, capture, clear),
+                sections: binding_sections(shortcuts_section, editor, capture, clear),
             },
             editor.executor.clone(),
         ),
@@ -1586,15 +1603,30 @@ mod tests {
         );
     }
 
-    /// Shortcut rows accept controller buttons: arming a shortcut target
-    /// arms the pad poll, and the pressed button lands on the pad column
-    /// while the keyboard column is untouched.
+    /// Shortcut rows accept controller buttons on their own pad: arming
+    /// a per-pad shortcut target arms the pad poll, and the pressed
+    /// button lands on that pad's column while the keyboard column and
+    /// other pads stay untouched.
     #[test]
     fn shortcut_capture_accepts_pad_button() {
         use nerust_input_traits::StandardButton;
         use nerust_settings_core::{editor::current_pad_binding, model::input::ShortcutAction};
         let (editor, _adapter, _dir) = headless_editor();
-        let target = CaptureTarget::Shortcut(ShortcutAction::TogglePause);
+        let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
+        let capture = noop_capture(&executor);
+        let clear = noop_capture(&executor);
+        // Two pads live so the other pad's independence is observable.
+        editor.sync_pads(
+            vec![
+                (0, "Alpha Pad".to_string(), None),
+                (1, "Beta Pad".to_string(), None),
+            ],
+            vec![None, None],
+        );
+        let target = CaptureTarget::PadShortcut {
+            pad: 0,
+            action: ShortcutAction::TogglePause,
+        };
         assert!(!editor.pad_capture_armed(), "no target armed initially");
         editor
             .vm
@@ -1603,7 +1635,7 @@ mod tests {
             .expect("shortcut capture starts");
         assert!(
             editor.pad_capture_armed(),
-            "shortcut targets arm the pad poll"
+            "per-pad shortcut targets arm the pad poll"
         );
         editor.vm.capture.cancel_capture();
         assert!(!editor.pad_capture_armed(), "cancel disarms the pad poll");
@@ -1617,7 +1649,7 @@ mod tests {
         assert_eq!(
             current_pad_binding(&snapshot, &target),
             Some(StandardButton::South),
-            "pad press lands on the shortcut pad column"
+            "pad press lands on that pad's shortcut column"
         );
         assert!(
             editor.vm.capture.view.get().target.is_none(),
@@ -1626,6 +1658,54 @@ mod tests {
         assert!(
             !editor.pad_capture_armed(),
             "completion disarms the pad poll"
+        );
+        // The pad's own Shortcuts sub-tab shows the captured button on
+        // the same row; the other pad's sub-tab does not mirror it.
+        let blocks = gamepads_blocks(&editor, &capture, &clear).get();
+        let want = nerust_settings_core::labels::pad_cap(
+            StandardButton::South,
+            nerust_input_traits::PadLayout::Xbox,
+        );
+        let shown: Vec<String> = blocks[0]
+            .model
+            .snapshot()
+            .system_pages
+            .get()
+            .iter()
+            .find(|page| page.key == "pad-0-shortcuts")
+            .expect("pad 0 shortcuts sub-tab exists")
+            .model
+            .snapshot()
+            .sections
+            .get()
+            .iter()
+            .flat_map(|page| page.model.snapshot().rows.get())
+            .filter(|row| row.model.snapshot().value.get() == want)
+            .map(|row| row.key.clone())
+            .collect();
+        assert_eq!(shown.len(), 1, "exactly the captured row shows {want}");
+        // A second pad captures independently: pad 1 takes Guide while
+        // pad 0 keeps South.
+        let other = CaptureTarget::PadShortcut {
+            pad: 1,
+            action: ShortcutAction::TogglePause,
+        };
+        editor
+            .vm
+            .capture
+            .start_capture(other.clone())
+            .expect("second pad capture starts");
+        editor.apply_captured_pad(StandardButton::Guide);
+        let snapshot = editor.vm.snapshot();
+        assert_eq!(
+            current_pad_binding(&snapshot, &target),
+            Some(StandardButton::South),
+            "pad 0 keeps its own button"
+        );
+        assert_eq!(
+            current_pad_binding(&snapshot, &other),
+            Some(StandardButton::Guide),
+            "pad 1 captures independently"
         );
     }
 

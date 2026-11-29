@@ -66,7 +66,6 @@ pub enum UiText {
     ConflictDetected,
     CapturePrompt,
     CapturePromptPad,
-    CapturePromptKeyOrPad,
     CapturePromptDpadOnly,
     InvalidCustomStorageDirectory,
     Debugger,
@@ -425,10 +424,6 @@ fn localized_pair(key: UiText) -> (&'static str, &'static str) {
         UiText::CapturePromptPad => (
             "Press a controller button…",
             "コントローラーのボタンを押してください…",
-        ),
-        UiText::CapturePromptKeyOrPad => (
-            "Press a key or controller button…",
-            "キーまたはコントローラーのボタンを押してください…",
         ),
         UiText::CapturePromptDpadOnly => (
             "No keyboard connected. Only the D-pad binds here.",
@@ -1172,7 +1167,6 @@ mod tests {
             AudioDetail,
             KeyMapping,
             CapturePromptPad,
-            CapturePromptKeyOrPad,
             CapturePromptDpadOnly,
             NotificationPaused,
             NotificationResumed,

@@ -20,7 +20,7 @@ use super::vm::{VmDeps, build_vm};
 use super::wire::{
     CaptureSlot, CaptureWire, GamepadInfo, KeyboardInfo, PLAYER_PORTS, RowWire, SectionWire,
     ViewPayload, button_row, capture_row, choice_row, encode_target, group_row, header_row,
-    info_row, number_row, player_id, player_label, target_row_key, toggle_row,
+    info_row, number_row, player_id, player_label, rank_for_member, target_row_key, toggle_row,
 };
 use crate::bridge_contract::SETTINGS_SCHEMA_VERSION;
 use nerust_settings_core::i18n::I18n;
@@ -720,6 +720,7 @@ fn shortcuts_section(
     i18n: I18n,
     keyboards: &[KeyboardInfo],
     gamepads: &[GamepadInfo],
+    pad_order: &[String],
 ) -> SectionWire {
     // Shortcut targets encode no system (the encoder drops it for the
     // `shortcut` kind and the decoder never reads it); bindings carry
@@ -757,29 +758,36 @@ fn shortcuts_section(
                 &format!("controls.{}.kbd", target_row_key(capture)),
                 label.clone(),
                 String::new(),
-                shortcut_binding_text(snapshot, capture, i18n, false),
+                shortcut_binding_text(snapshot, capture, i18n, None),
                 target,
             ));
         }
     }
-    // One shared pad block: the pad column is global (one button per
-    // action across all pads), so per-pad blocks would show N copies of
-    // the same value. The block lists every connected pad by name; capture
-    // from any row accepts any pad's button.
-    if !gamepads.is_empty() {
-        let names: Vec<_> = gamepads.iter().map(|info| info.name.clone()).collect();
+    // One block per connected pad: the pad column is per-pad now, so
+    // each pad shows and captures its own buttons. Capture from a row
+    // lands in that pad's column; Clear clears only that row's column.
+    // Ranks are 1-based in row keys, matching the pad mapping rows.
+    for info in gamepads {
+        let Some(rank) = rank_for_member(pad_order, &info.member) else {
+            continue;
+        };
+        let layout = nerust_input_traits::PadLayout::for_vendor(info.vendor_id);
         rows.push(header_row(format!(
             "{} ({})",
             i18n.text(UiText::GamepadDevice),
-            names.join(", ")
+            info.name
         )));
-        for (label, target, capture) in &actions {
+        for (label, _, target) in &actions {
+            let Some(action) = target.action() else {
+                continue;
+            };
+            let target = CaptureTarget::PadShortcut { pad: rank, action };
             rows.push(capture_row(
-                &format!("controls.{}.pad", target_row_key(capture)),
+                &format!("controls.{}.pad{}", target_row_key(&target), rank + 1),
                 label.clone(),
                 String::new(),
-                shortcut_binding_text(snapshot, capture, i18n, true),
-                target,
+                shortcut_binding_text(snapshot, &target, i18n, Some(layout)),
+                &encode_target(&target),
             ));
         }
     }
@@ -805,24 +813,19 @@ fn shortcuts_section(
     }
 }
 
-/// One column of one shortcut binding for the per-device rows: the key
-/// column or the pad column, Unbound when empty.
+/// One column of one shortcut binding: the key column (`None`) or one
+/// pad's column with that pad's naming diamond, Unbound when empty.
 fn shortcut_binding_text(
     snapshot: &SettingsSnapshot,
     target: &CaptureTarget,
     i18n: I18n,
-    pad: bool,
+    layout: Option<nerust_input_traits::PadLayout>,
 ) -> String {
-    let label = if pad {
-        // Shared pad column: any connected pad can fire these rows, so no
-        // single pad owns the cap — the default diamond names it.
-        nerust_settings_core::editor::current_pad_binding(snapshot, target).map(|button| {
-            nerust_settings_core::labels::pad_cap(button, nerust_input_traits::PadLayout::default())
-                .to_string()
-        })
-    } else {
-        nerust_settings_core::editor::current_binding_key(snapshot, target)
-            .map(|key| key.label().to_string())
+    let label = match layout {
+        Some(layout) => nerust_settings_core::editor::current_pad_binding(snapshot, target)
+            .map(|button| nerust_settings_core::labels::pad_cap(button, layout).to_string()),
+        None => nerust_settings_core::editor::current_binding_key(snapshot, target)
+            .map(|key| key.label().to_string()),
     };
     label.unwrap_or_else(|| i18n.text(UiText::Unbound))
 }
@@ -839,7 +842,7 @@ fn build_controllers_sections(
     let mut sections = vec![
         controllers_quick_section(i18n),
         overlay_detail_section(&snapshot.local.touch_overlay, touch_capable, i18n),
-        shortcuts_section(vm, snapshot, i18n, keyboards, gamepads),
+        shortcuts_section(vm, snapshot, i18n, keyboards, gamepads, pad_order),
     ];
     sections.extend(build_pad_sections(vm, snapshot, i18n, gamepads, pad_order));
     sections

@@ -220,9 +220,9 @@ struct PadTopology {
     /// hat on), so a pad that outgrows the last rebind still plays.
     binding_map: Vec<HashMap<StandardButton, PadOverride>>,
 
-    /// Pad button → shortcut action (first binding wins). Parked pads
-    /// never consult it (see the slot gate).
-    shortcut_map: HashMap<StandardButton, ShortcutAction>,
+    /// Per-pad button → shortcut action (first binding wins per pad).
+    /// Parked pads never consult it (see the slot gate).
+    shortcut_map: HashMap<(usize, StandardButton), ShortcutAction>,
 }
 
 /// One pad-button override with its dpad context fused at rebind.
@@ -365,8 +365,8 @@ impl InputDept {
     }
 
     /// Rebuild the shortcut lookup maps from the unified binding table.
-    /// First entry wins per key and per pad button, mirroring the old
-    /// linear scans; parked pads never consult the pad map (slot gate).
+    /// First entry wins per key and per (pad, button); parked pads never
+    /// consult the pad map (slot gate).
     pub(crate) fn rebuild_shortcut_maps(&mut self, bindings: &[ShortcutBinding]) {
         self.keys.shortcut_map.clear();
         self.pads.shortcut_map.clear();
@@ -377,10 +377,15 @@ impl InputDept {
             if let Some(key) = binding.key {
                 self.keys.shortcut_map.entry(key).or_insert(binding.action);
             }
-            if let Some(button) = binding.pad {
+            for (pad, button) in binding
+                .pads
+                .iter()
+                .enumerate()
+                .filter_map(|(pad, button)| button.map(|button| (pad, button)))
+            {
                 self.pads
                     .shortcut_map
-                    .entry(button)
+                    .entry((pad, button))
                     .or_insert(binding.action);
             }
         }

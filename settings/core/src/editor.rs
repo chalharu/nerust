@@ -22,6 +22,12 @@ pub enum CaptureTarget {
         attachment: String,
         control: String,
     },
+    /// One per-pad shortcut button. The keyboard column stays global
+    /// (`Shortcut`); each pad owns its own button for the same action.
+    PadShortcut {
+        pad: usize,
+        action: ShortcutAction,
+    },
     Shortcut(ShortcutAction),
 }
 
@@ -30,14 +36,15 @@ impl CaptureTarget {
     pub fn system_id(&self) -> Option<&dyn SystemId> {
         match self {
             Self::Binding { system, .. } | Self::PadBinding { system, .. } => Some(system.as_ref()),
-            Self::Shortcut(_) => None,
+            Self::Shortcut(_) | Self::PadShortcut { .. } => None,
         }
     }
 
-    /// Connection-order pad for override rows; `None` elsewhere.
+    /// Connection-order pad for override and per-pad shortcut rows;
+    /// `None` elsewhere.
     pub fn pad(&self) -> Option<usize> {
         match self {
-            Self::PadBinding { pad, .. } => Some(*pad),
+            Self::PadBinding { pad, .. } | Self::PadShortcut { pad, .. } => Some(*pad),
             _ => None,
         }
     }
@@ -48,7 +55,7 @@ impl CaptureTarget {
             Self::Binding { attachment, .. } | Self::PadBinding { attachment, .. } => {
                 Some(attachment)
             }
-            Self::Shortcut(_) => None,
+            Self::Shortcut(_) | Self::PadShortcut { .. } => None,
         }
     }
 
@@ -56,14 +63,14 @@ impl CaptureTarget {
     pub fn control(&self) -> Option<&str> {
         match self {
             Self::Binding { control, .. } | Self::PadBinding { control, .. } => Some(control),
-            Self::Shortcut(_) => None,
+            Self::Shortcut(_) | Self::PadShortcut { .. } => None,
         }
     }
 
     /// Shortcut action for shortcut rows; bindings have none.
     pub fn action(&self) -> Option<ShortcutAction> {
         match self {
-            Self::Shortcut(action) => Some(*action),
+            Self::Shortcut(action) | Self::PadShortcut { action, .. } => Some(*action),
             _ => None,
         }
     }
@@ -135,7 +142,7 @@ pub fn current_binding_key(snapshot: &SettingsSnapshot, target: &CaptureTarget) 
         CaptureTarget::Shortcut(action) => {
             shortcut_row_for(snapshot, action).and_then(|row| row.key)
         }
-        CaptureTarget::PadBinding { .. } => None,
+        CaptureTarget::PadBinding { .. } | CaptureTarget::PadShortcut { .. } => None,
     }
 }
 
@@ -144,8 +151,8 @@ pub fn current_pad_binding(
     target: &CaptureTarget,
 ) -> Option<StandardButton> {
     match target {
-        CaptureTarget::Shortcut(action) => {
-            shortcut_row_for(snapshot, action).and_then(|row| row.pad)
+        CaptureTarget::PadShortcut { pad, action } => {
+            shortcut_row_for(snapshot, action).and_then(|row| row.pads.get(*pad).copied().flatten())
         }
         _ => None,
     }
@@ -208,8 +215,9 @@ pub fn apply_capture_target(
                 binding.key = key;
             }
         }
-        // Keyboard capture never lands on a pad-mapping row.
-        CaptureTarget::PadBinding { .. } => {}
+        // Keyboard capture never lands on a pad-mapping or per-pad
+        // shortcut row.
+        CaptureTarget::PadBinding { .. } | CaptureTarget::PadShortcut { .. } => {}
     }
 }
 
@@ -220,7 +228,7 @@ pub fn apply_capture_pad_target(
     button: Option<StandardButton>,
 ) -> bool {
     match target {
-        CaptureTarget::Shortcut(action) => {
+        CaptureTarget::PadShortcut { pad, action } => {
             if let Some(binding) = snapshot
                 .shared
                 .input
@@ -229,7 +237,10 @@ pub fn apply_capture_pad_target(
                 .iter_mut()
                 .find(|b| b.action == *action)
             {
-                binding.pad = button;
+                if binding.pads.len() <= *pad {
+                    binding.pads.resize(*pad + 1, None);
+                }
+                binding.pads[*pad] = button;
             }
             true
         }
@@ -266,6 +277,10 @@ pub fn apply_capture_pad_target(
                 });
             }
             true
+        }
+        CaptureTarget::Shortcut(_) => {
+            log::warn!("ignoring pad capture on a keyboard shortcut row");
+            false
         }
         CaptureTarget::Binding { .. } => {
             log::warn!("ignoring pad capture on a game binding row");
@@ -377,7 +392,10 @@ mod tests {
         use nerust_input_traits::StandardButton;
         let mut snapshot = snapshot_with_binding("test.att", "test.ctrl", Key::KeyZ);
         snapshot.shared.input.shortcuts.keyboard = default_shortcut_bindings();
-        let shortcut = CaptureTarget::Shortcut(ShortcutAction::TogglePause);
+        let shortcut = CaptureTarget::PadShortcut {
+            pad: 1,
+            action: ShortcutAction::TogglePause,
+        };
         assert!(apply_capture_pad_target(
             &mut snapshot,
             &shortcut,
@@ -385,7 +403,17 @@ mod tests {
         ));
         assert_eq!(
             current_pad_binding(&snapshot, &shortcut),
-            Some(StandardButton::Start)
+            Some(StandardButton::Start),
+            "pad 1 column takes the press"
+        );
+        let other = CaptureTarget::PadShortcut {
+            pad: 0,
+            action: ShortcutAction::TogglePause,
+        };
+        assert_eq!(
+            current_pad_binding(&snapshot, &other),
+            Some(StandardButton::Guide),
+            "pad 0 keeps its default"
         );
         assert!(apply_capture_pad_target(&mut snapshot, &shortcut, None));
         assert_eq!(current_pad_binding(&snapshot, &shortcut), None);
@@ -449,7 +477,7 @@ mod tests {
                         keyboard: vec![ShortcutBinding {
                             action: ShortcutAction::TogglePause,
                             key: None,
-                            pad: None,
+                            pads: Vec::new(),
                         }],
                     },
                     ..Default::default()

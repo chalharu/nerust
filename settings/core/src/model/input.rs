@@ -189,50 +189,49 @@ pub struct ShortcutSettings {
 }
 
 /// Canonical default shortcut bindings (single source: the seeder and
-/// the load-time migration both use this).
+/// the defaults use this). Pad buttons are per-pad: pad 0 and pad 1
+/// pause with Guide out of the box, matching their default assignment.
 pub fn default_shortcut_bindings() -> Vec<ShortcutBinding> {
     vec![
         ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: Some(Key::Space),
-            // The out-of-box pad button: Guide pauses, everything else
-            // unbound until the user captures it.
-            pad: Some(StandardButton::Guide),
+            pads: vec![Some(StandardButton::Guide), Some(StandardButton::Guide)],
         },
         ShortcutBinding {
             action: ShortcutAction::SaveActiveSlot,
             key: Some(Key::F5),
-            pad: None,
+            pads: Vec::new(),
         },
         ShortcutBinding {
             action: ShortcutAction::SelectNextSlot,
             key: Some(Key::F6),
-            pad: None,
+            pads: Vec::new(),
         },
         ShortcutBinding {
             action: ShortcutAction::SelectPreviousSlot,
             key: Some(Key::F7),
-            pad: None,
+            pads: Vec::new(),
         },
         ShortcutBinding {
             action: ShortcutAction::LoadActiveSlot,
             key: Some(Key::F8),
-            pad: None,
+            pads: Vec::new(),
         },
         ShortcutBinding {
             action: ShortcutAction::ToggleFullscreen,
             key: Some(Key::F11),
-            pad: None,
+            pads: Vec::new(),
         },
         ShortcutBinding {
             action: ShortcutAction::Reset,
             key: None,
-            pad: None,
+            pads: Vec::new(),
         },
         ShortcutBinding {
             action: ShortcutAction::OpenDebugger,
             key: Some(Key::F4),
-            pad: None,
+            pads: Vec::new(),
         },
     ]
 }
@@ -252,17 +251,26 @@ pub fn shortcut_key_label(
         .map(|key| key.label())
 }
 
-/// Pad shortcut conflicts: one button driving two or more actions.
-/// Keyboard conflicts ride `conflicting_keys`; pads are global (no system
-/// topology), so they get their own map. First binding still wins at
-/// runtime; this only feeds validation.
+/// Pad shortcut conflicts: one button driving two or more actions on
+/// the same pad. Pads are independent (the same button on another pad
+/// is fine), so conflicts key on `(pad, button)`. First binding still
+/// wins at runtime; this only feeds validation.
 pub fn pad_shortcut_conflicts(
     bindings: &[ShortcutBinding],
-) -> std::collections::BTreeMap<StandardButton, Vec<ShortcutAction>> {
-    let mut by_button = std::collections::BTreeMap::<StandardButton, Vec<ShortcutAction>>::new();
+) -> std::collections::BTreeMap<(usize, StandardButton), Vec<ShortcutAction>> {
+    let mut by_button =
+        std::collections::BTreeMap::<(usize, StandardButton), Vec<ShortcutAction>>::new();
     for binding in bindings {
-        if let Some(button) = binding.pad {
-            by_button.entry(button).or_default().push(binding.action);
+        for (pad, button) in binding
+            .pads
+            .iter()
+            .enumerate()
+            .filter_map(|(pad, button)| button.map(|button| (pad, button)))
+        {
+            by_button
+                .entry((pad, button))
+                .or_default()
+                .push(binding.action);
         }
     }
     by_button.retain(|_, targets| targets.len() > 1);
@@ -318,7 +326,7 @@ pub fn ensure_default_shortcuts(settings: &mut ShortcutSettings) {
         settings.keyboard.push(ShortcutBinding {
             action: default.action,
             key,
-            pad: default.pad,
+            pads: default.pads,
         });
     }
 }
@@ -327,8 +335,11 @@ pub fn ensure_default_shortcuts(settings: &mut ShortcutSettings) {
 pub struct ShortcutBinding {
     pub action: ShortcutAction,
     pub key: Option<Key>,
+    /// Per-pad shortcut buttons, session-indexed like `pad_ports`: entry
+    /// `i` is pad `i`'s button for this action. Missing entries read as
+    /// unbound; only the pads listed here fire the action.
     #[serde(default)]
-    pub pad: Option<StandardButton>,
+    pub pads: Vec<Option<StandardButton>>,
 }
 
 #[derive(
@@ -405,19 +416,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pad_shortcut_conflicts_groups_shared_buttons() {
+    fn pad_shortcut_conflicts_groups_shared_buttons_per_pad() {
         use super::pad_shortcut_conflicts;
         let defaults = default_shortcut_bindings();
         assert!(pad_shortcut_conflicts(&defaults).is_empty());
+        // Same button for two actions on the same pad conflicts; the
+        // same button on another pad is independent.
         let mut doubled = defaults;
         doubled
             .iter_mut()
             .find(|binding| binding.action == ShortcutAction::Reset)
             .expect("reset row")
-            .pad = Some(StandardButton::Guide);
+            .pads = vec![Some(StandardButton::Guide), Some(StandardButton::Start)];
         let conflicts = pad_shortcut_conflicts(&doubled);
         assert_eq!(conflicts.len(), 1);
-        let actions = &conflicts[&StandardButton::Guide];
+        let actions = &conflicts[&(0, StandardButton::Guide)];
         assert!(actions.contains(&ShortcutAction::TogglePause));
         assert!(actions.contains(&ShortcutAction::Reset));
     }
@@ -466,7 +479,7 @@ mod tests {
             keyboard: vec![ShortcutBinding {
                 action: ShortcutAction::TogglePause,
                 key: Some(Key::F4),
-                pad: None,
+                pads: Vec::new(),
             }],
         };
         ensure_default_shortcuts(&mut settings);
@@ -496,7 +509,7 @@ mod tests {
         let rebound = vec![ShortcutBinding {
             action: ShortcutAction::OpenDebugger,
             key: Some(Key::F2),
-            pad: None,
+            pads: Vec::new(),
         }];
         assert_eq!(
             shortcut_key_label(&rebound, ShortcutAction::OpenDebugger),
@@ -506,7 +519,7 @@ mod tests {
         let unbound = vec![ShortcutBinding {
             action: ShortcutAction::OpenDebugger,
             key: None,
-            pad: None,
+            pads: Vec::new(),
         }];
         assert_eq!(
             shortcut_key_label(&unbound, ShortcutAction::OpenDebugger),

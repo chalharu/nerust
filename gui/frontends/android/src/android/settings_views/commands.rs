@@ -1053,10 +1053,15 @@ fn decode_target(encoded: &str, deps: &VmDeps) -> Result<CaptureTarget, String> 
     };
     match (value.action, value.pad) {
         (Some(action), pad) => {
-            if pad.is_some() || value.system.is_some() {
+            // Pad present means this pad's shortcut column; absent means
+            // the global keyboard column.
+            if value.system.is_some() {
                 return Err("capture target mixes shortcut and pad fields".to_string());
             }
-            Ok(CaptureTarget::Shortcut(action))
+            match pad {
+                Some(pad) => Ok(CaptureTarget::PadShortcut { pad, action }),
+                None => Ok(CaptureTarget::Shortcut(action)),
+            }
         }
         (None, Some(pad)) => Ok(CaptureTarget::PadBinding {
             system: system(value.system)?,

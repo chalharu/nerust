@@ -232,15 +232,15 @@ impl Editor {
         }
     }
 
-    /// Pad capture is armed while a pad binding row waits for a press.
-    /// The frame loop polls the live gamepad for exactly this case;
-    /// keyboard rows keep their key-event path.
+    /// Pad capture is armed while a binding row waits for a press:
+    /// per-pad mapping rows and per-pad shortcut rows. The frame loop
+    /// polls the live gamepad for exactly these cases; keyboard rows keep
+    /// their key-event path. Global shortcut rows take keys only, so they
+    /// never arm the pad poll.
     pub(crate) fn pad_capture_armed(&self) -> bool {
         matches!(
             self.vm.capture.view.get().target,
-            // Shortcut rows take either column: a pad press lands here
-            // exactly like a pad-row press, while keys keep their path.
-            Some(CaptureTarget::PadBinding { .. }) | Some(CaptureTarget::Shortcut(_))
+            Some(CaptureTarget::PadBinding { .. }) | Some(CaptureTarget::PadShortcut { .. })
         )
     }
 

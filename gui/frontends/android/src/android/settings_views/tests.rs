@@ -1565,7 +1565,7 @@ fn covered_slot_disables_concrete_controllers() {
 }
 
 #[test]
-fn pad_capture_lands_on_shortcut_rows() {
+fn pad_capture_lands_on_own_shortcut_pad_column() {
     use nerust_input_traits::StandardButton;
     let (mut snapshot, _) = test_payload();
     // Production seeds shortcut rows at load; the payload fixture skips
@@ -1573,60 +1573,35 @@ fn pad_capture_lands_on_shortcut_rows() {
     nerust_settings_core::model::input::ensure_default_shortcuts(
         &mut snapshot.shared.input.shortcuts,
     );
+    let pads = two_pads();
+    let order = order_of(&pads);
     let mut capture: CaptureSlot = None;
-    // Any shortcut capture row: pads only land on shortcuts.
-    let target_key = with_test_deps(|| {
-        let vm = build_vm(
-            &snapshot,
-            &test_deps(),
-            sys_display(AppLanguage::SystemDefault),
-            &[],
-            &[],
-        )
-        .expect("vm builds");
-        let keyboards = test_keyboards();
-        let truth = Projection {
-            keyboards: &keyboards,
-            touch_capable: true,
-            gamepads: &[],
-            pad_order: &[],
-            i18n: sys_display(AppLanguage::SystemDefault),
-        };
-        let sections = build_sections(&vm, &snapshot, truth);
-        let shortcuts = sections
-            .iter()
-            .find(|section| section.id == "controls.shortcuts")
-            .expect("shortcuts screen exists");
-        shortcuts
-            .rows
-            .iter()
-            .find(|row| row.kind == RowKind::Capture)
-            .map(|row| row.key.clone())
-            .expect("shortcut capture row exists")
-    });
-    let started = apply(
+    // Pad 0's Reset row: Reset ships with no pad binding, so the landing
+    // is observable (unlike TogglePause, pre-seeded with Guide).
+    let target_key = "controls.shortcut.reset.pad1".to_string();
+    let started = run_with_pads(
         &mut snapshot,
+        &pads,
         &mut capture,
-        &mut test_keyboards(),
         &target_key,
         WireOp::StartCapture,
         0,
         0,
     );
     assert!(started.capture.is_some(), "shortcut capture pending");
-    // BUTTON_MODE (110) captures Guide into the pad column.
+    // BUTTON_MODE (110) captures Guide into pad 0's column only.
     let (_, consumed) = with_test_deps(|| {
         apply_hardware_key(
             110,
-            None,
+            Some("a"),
             true,
             &mut snapshot,
             &mut capture,
             Projection {
                 keyboards: &test_keyboards(),
                 touch_capable: true,
-                gamepads: &[],
-                pad_order: &[],
+                gamepads: &pads,
+                pad_order: &order,
                 i18n: sys_display(AppLanguage::SystemDefault),
             },
         )
@@ -1634,16 +1609,50 @@ fn pad_capture_lands_on_shortcut_rows() {
     });
     assert!(consumed, "pad press is consumed");
     assert!(capture.is_none(), "capture closes after one pad");
-    assert!(
-        snapshot
-            .shared
-            .input
-            .shortcuts
-            .keyboard
-            .iter()
-            .any(|binding| binding.pad == Some(StandardButton::Guide)),
-        "Guide landed in a shortcut pad column"
+    let reset = snapshot
+        .shared
+        .input
+        .shortcuts
+        .keyboard
+        .iter()
+        .find(|binding| binding.action == nerust_settings_core::model::input::ShortcutAction::Reset)
+        .expect("reset row exists");
+    assert_eq!(
+        reset.pads,
+        vec![Some(StandardButton::Guide)],
+        "Guide landed in pad 0's shortcut column"
     );
+    // Pad 1's press on the same row leaves the capture pending instead
+    // of cross-capturing.
+    let started = run_with_pads(
+        &mut snapshot,
+        &pads,
+        &mut capture,
+        &target_key,
+        WireOp::StartCapture,
+        0,
+        0,
+    );
+    assert!(started.capture.is_some(), "capture pending again");
+    let (_, consumed) = with_test_deps(|| {
+        apply_hardware_key(
+            110,
+            Some("b"),
+            true,
+            &mut snapshot,
+            &mut capture,
+            Projection {
+                keyboards: &test_keyboards(),
+                touch_capable: true,
+                gamepads: &pads,
+                pad_order: &order,
+                i18n: sys_display(AppLanguage::SystemDefault),
+            },
+        )
+        .expect("other pad probes")
+    });
+    assert!(!consumed, "other pad's press is not consumed");
+    assert!(capture.is_some(), "capture stays pending");
 }
 
 #[test]
@@ -1762,7 +1771,7 @@ fn shortcut_truth<'a>(keyboards: &'a [KeyboardInfo]) -> Projection<'a> {
 }
 
 #[test]
-fn capture_button_lands_on_shortcut_rows() {
+fn capture_button_lands_on_own_shortcut_pad_column() {
     use nerust_input_traits::StandardButton;
     let (mut snapshot, _) = test_payload();
     // Production seeds shortcut rows at load; the payload fixture skips
@@ -1770,12 +1779,14 @@ fn capture_button_lands_on_shortcut_rows() {
     nerust_settings_core::model::input::ensure_default_shortcuts(
         &mut snapshot.shared.input.shortcuts,
     );
+    let pads = two_pads();
+    let order = order_of(&pads);
     let mut capture: CaptureSlot = None;
-    let target_key = first_shortcut_capture_key(&snapshot);
-    let started = apply(
+    let target_key = "controls.shortcut.reset.pad1".to_string();
+    let started = run_with_pads(
         &mut snapshot,
+        &pads,
         &mut capture,
-        &mut test_keyboards(),
         &target_key,
         WireOp::StartCapture,
         0,
@@ -1783,45 +1794,55 @@ fn capture_button_lands_on_shortcut_rows() {
     );
     assert!(started.capture.is_some(), "shortcut capture pending");
     // KEYCODE_BUTTON_C (98): Switch capture, Xbox share, PS create.
-    let keyboards = test_keyboards();
     let (_, consumed) = with_test_deps(|| {
         apply_hardware_key(
             98,
-            None,
+            Some("a"),
             true,
             &mut snapshot,
             &mut capture,
-            shortcut_truth(&keyboards),
+            Projection {
+                keyboards: &test_keyboards(),
+                touch_capable: true,
+                gamepads: &pads,
+                pad_order: &order,
+                i18n: sys_display(AppLanguage::SystemDefault),
+            },
         )
         .expect("capture button applies")
     });
     assert!(consumed, "capture button press is consumed");
     assert!(capture.is_none(), "capture closes after one press");
-    assert!(
-        snapshot
-            .shared
-            .input
-            .shortcuts
-            .keyboard
-            .iter()
-            .any(|binding| binding.pad == Some(StandardButton::Capture)),
-        "Capture landed in a shortcut pad column"
+    let reset = snapshot
+        .shared
+        .input
+        .shortcuts
+        .keyboard
+        .iter()
+        .find(|binding| binding.action == nerust_settings_core::model::input::ShortcutAction::Reset)
+        .expect("reset row exists");
+    assert_eq!(
+        reset.pads,
+        vec![Some(StandardButton::Capture)],
+        "Capture landed in pad 0's shortcut column"
     );
 }
 
 #[test]
-fn analog_trigger_motion_lands_on_shortcut_rows() {
+fn analog_trigger_motion_lands_on_own_shortcut_pad_column() {
     use nerust_input_traits::StandardButton;
     let (mut snapshot, _) = test_payload();
     nerust_settings_core::model::input::ensure_default_shortcuts(
         &mut snapshot.shared.input.shortcuts,
     );
+    let pads = two_pads();
+    let order = order_of(&pads);
     let mut capture: CaptureSlot = None;
-    let target_key = first_shortcut_capture_key(&snapshot);
-    let started = apply(
+    let target_key = "controls.shortcut.reset.pad1".to_string();
+    let started = run_with_pads(
         &mut snapshot,
+        &pads,
         &mut capture,
-        &mut test_keyboards(),
         &target_key,
         WireOp::StartCapture,
         0,
@@ -1829,29 +1850,37 @@ fn analog_trigger_motion_lands_on_shortcut_rows() {
     );
     assert!(started.capture.is_some(), "shortcut capture pending");
     // No key event: the analog-only ZL rides `AXIS_LTRIGGER` alone.
-    let keyboards = test_keyboards();
     let (_, consumed) = with_test_deps(|| {
         apply_motion_capture(
             0.8,
             0.0,
-            None,
+            Some("a"),
             &mut snapshot,
             &mut capture,
-            shortcut_truth(&keyboards),
+            Projection {
+                keyboards: &test_keyboards(),
+                touch_capable: true,
+                gamepads: &pads,
+                pad_order: &order,
+                i18n: sys_display(AppLanguage::SystemDefault),
+            },
         )
         .expect("motion capture applies")
     });
     assert!(consumed, "trigger motion is consumed");
     assert!(capture.is_none(), "capture closes after one squeeze");
-    assert!(
-        snapshot
-            .shared
-            .input
-            .shortcuts
-            .keyboard
-            .iter()
-            .any(|binding| binding.pad == Some(StandardButton::LeftTrigger)),
-        "LeftTrigger landed in a shortcut pad column"
+    let reset = snapshot
+        .shared
+        .input
+        .shortcuts
+        .keyboard
+        .iter()
+        .find(|binding| binding.action == nerust_settings_core::model::input::ShortcutAction::Reset)
+        .expect("reset row exists");
+    assert_eq!(
+        reset.pads,
+        vec![Some(StandardButton::LeftTrigger)],
+        "LeftTrigger landed in pad 0's shortcut column"
     );
 }
 
@@ -1947,7 +1976,7 @@ fn analog_trigger_motion_ignores_noise_and_game_rows() {
             .shortcuts
             .keyboard
             .iter()
-            .all(|binding| binding.pad != Some(StandardButton::LeftTrigger)),
+            .all(|binding| !binding.pads.contains(&Some(StandardButton::LeftTrigger))),
         "no trigger leaked into shortcuts from a game row"
     );
 }
@@ -2832,8 +2861,15 @@ fn shortcut_clear_is_per_column() {
             binding.action == nerust_settings_core::model::input::ShortcutAction::TogglePause
         })
         .expect("pause seeded");
-    assert!(pause.key.is_some() && pause.pad.is_some());
-    // Keyboard Clear keeps the pad twin.
+    assert!(
+        pause.key.is_some()
+            && pause.pads
+                == vec![
+                    Some(nerust_input_traits::StandardButton::Guide),
+                    Some(nerust_input_traits::StandardButton::Guide)
+                ]
+    );
+    // Keyboard Clear keeps the pad columns.
     let clear_key = |snapshot: &mut SettingsSnapshot| {
         with_test_deps(|| {
             let mut touch_capable = true;
@@ -2876,14 +2912,21 @@ fn shortcut_clear_is_per_column() {
         })
         .expect("pause persists");
     assert!(pause.key.is_none(), "keyboard column clears");
-    assert!(pause.pad.is_some(), "pad twin survives");
-    // Pad Clear keeps the keyboard twin.
+    assert_eq!(
+        pause.pads,
+        vec![
+            Some(nerust_input_traits::StandardButton::Guide),
+            Some(nerust_input_traits::StandardButton::Guide)
+        ],
+        "pad columns survive"
+    );
+    // Pad Clear keeps the keyboard twin and the other pad.
     let clear_pad = |snapshot: &mut SettingsSnapshot| {
         with_test_deps(|| {
             let mut touch_capable = true;
 
             let command_json = serde_json::to_string(&WireCommand {
-                key: "controls.shortcut.toggle_pause.pad".to_string(),
+                key: "controls.shortcut.toggle_pause.pad1".to_string(),
                 index: 0,
                 number: 0,
                 op: WireOp::ClearBinding,
@@ -2931,7 +2974,11 @@ fn shortcut_clear_is_per_column() {
             binding.action == nerust_settings_core::model::input::ShortcutAction::TogglePause
         })
         .expect("pause persists");
-    assert!(pause.pad.is_none(), "pad column clears");
+    assert_eq!(
+        pause.pads,
+        vec![None, Some(nerust_input_traits::StandardButton::Guide)],
+        "pad 0 column clears, pad 1 keeps its button"
+    );
     assert!(pause.key.is_some(), "keyboard twin survives");
 }
 
@@ -2959,27 +3006,34 @@ fn shortcuts_group_per_device_with_split_columns() {
         .iter()
         .find(|section| section.id == "controls.shortcuts")
         .expect("shortcuts screen exists");
-    // Keyboard rows show the key column; pad rows show the pad column.
+    // Keyboard rows show the key column; each connected pad gets its own
+    // pad-column rows showing that pad's buttons.
     let kbd = shortcuts
         .rows
         .iter()
         .find(|row| row.key == "controls.shortcut.toggle_pause.kbd")
         .expect("keyboard pause row exists");
     assert_eq!(kbd.text, "Space");
-    let pad = shortcuts
+    let pad1 = shortcuts
         .rows
         .iter()
-        .find(|row| row.key == "controls.shortcut.toggle_pause.pad")
-        .expect("pad pause row exists");
-    assert_eq!(pad.text, "Guide");
+        .find(|row| row.key == "controls.shortcut.toggle_pause.pad1")
+        .expect("pad 1 pause row exists");
+    assert_eq!(pad1.text, "Guide");
+    let pad2 = shortcuts
+        .rows
+        .iter()
+        .find(|row| row.key == "controls.shortcut.toggle_pause.pad2")
+        .expect("pad 2 pause row exists");
+    assert_eq!(pad2.text, "Guide");
     assert_eq!(
         shortcuts
             .rows
             .iter()
             .filter(|row| row.kind == RowKind::Capture)
             .count(),
-        12,
-        "one shared pad block: six keyboard rows plus six pad rows"
+        18,
+        "per-pad blocks: six keyboard rows plus six rows per pad"
     );
 }
 

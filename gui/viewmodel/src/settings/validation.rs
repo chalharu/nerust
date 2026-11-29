@@ -66,15 +66,17 @@ pub enum ValidationIssueKind {
         key: String,
         labels: Vec<String>,
     },
-    /// Duplicate physical pad button: button plus the joined
+    /// Duplicate physical pad button: pad plus button plus the joined
     /// shortcut labels. Same shape as [`ValidationIssueKind::KeyConflict`],
     /// but global (shortcuts are not per-system). The button rides
     /// structured so frontends format through the core label table
     /// instead of the validator naming glyphs.
     PadConflict {
+        /// Session-order pad carrying the duplicate.
+        pad: usize,
         button: nerust_input_traits::StandardButton,
         /// Naming diamond for the button cap. Game rows carry their pad's
-        /// layout; pad-agnostic shortcut rows use the default.
+        /// layout; shortcut rows carry the conflicting pad's.
         layout: nerust_input_traits::PadLayout,
         labels: Vec<String>,
     },
@@ -108,12 +110,14 @@ impl ValidationIssueKind {
             Self::Placement { system, detail } => format!("{system}: {detail}"),
             Self::KeyConflict { key, labels } => format!("{key}: {}", labels.join(", ")),
             Self::PadConflict {
+                pad,
                 button,
                 layout,
                 labels,
             } => {
                 format!(
-                    "{}: {}",
+                    "Pad {}: {}: {}",
+                    pad + 1,
                     nerust_settings_core::labels::pad_cap(*button, *layout),
                     labels.join(", ")
                 )

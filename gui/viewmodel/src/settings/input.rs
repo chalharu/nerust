@@ -5,7 +5,7 @@ use nerust_input_traits::{AttachmentId, ControllerProfile, PadLayout, SlotInfo, 
 use nerust_settings_core::{
     bindings::descriptors::KeyboardBindingDescriptor,
     bindings::{conflicting_keys, descriptors::keyboard_binding_sections},
-    editor::{CaptureTarget, current_binding_key, current_pad_binding, current_pad_game_binding},
+    editor::{CaptureTarget, current_binding_key, current_pad_game_binding},
     i18n::{I18n, UiText},
     input::clear_multi_port_conflicts,
 };
@@ -279,35 +279,15 @@ pub(super) fn binding_value(
     i18n: I18n,
 ) -> BindingValueView {
     if state.capture_target.as_ref() == Some(target) {
-        // Shortcut rows take either column, so the prompt invites both;
-        // game rows only ever take keys.
-        let prompt = if target.action().is_some() {
-            UiText::CapturePromptKeyOrPad
-        } else {
-            UiText::CapturePrompt
-        };
-        BindingValueView::Capturing(i18n.text(prompt))
+        // Shortcut rows take keys only now (pad buttons live on per-pad
+        // rows); game rows only ever take keys.
+        BindingValueView::Capturing(i18n.text(UiText::CapturePrompt))
     } else {
-        // Shortcut rows show both columns (`Space / Guide` means either
-        // triggers, not both together); a lone pad shows its own cap.
         // Game rows never carry pads (`current_pad_binding` is `None`
-        // for them by construction). Shortcut bindings are not
-        // pad-specific (any connected pad can fire them), so the cap
-        // uses the default diamond.
-        let pad = current_pad_binding(&state.draft, target);
-        match (
-            current_binding_key(&state.draft, target).map(|key| key.label()),
-            pad,
-        ) {
-            (Some(key), Some(pad)) => BindingValueView::Bound(format!(
-                "{key} / {}",
-                nerust_settings_core::labels::pad_cap(pad, PadLayout::default())
-            )),
-            (Some(key), None) => BindingValueView::Bound(key.to_string()),
-            (None, Some(pad)) => BindingValueView::Bound(
-                nerust_settings_core::labels::pad_cap(pad, PadLayout::default()).to_string(),
-            ),
-            (None, None) => BindingValueView::Unbound(i18n.text(UiText::Unbound)),
+        // for them by construction); shortcut rows show the key.
+        match current_binding_key(&state.draft, target).map(|key| key.label()) {
+            Some(key) => BindingValueView::Bound(key.to_string()),
+            None => BindingValueView::Unbound(i18n.text(UiText::Unbound)),
         }
     }
 }

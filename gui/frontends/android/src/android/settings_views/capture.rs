@@ -60,14 +60,11 @@ pub(crate) fn apply_hardware_key(
                         .and_then(android_keycode_to_button),
                 )
             } else if target.action().is_some() {
-                // Shortcuts take either side: a D-pad press lands both
-                // the arrow key and the pad position in their columns.
-                (
-                    android_keycode_to_key(keycode),
-                    u32::try_from(keycode)
-                        .ok()
-                        .and_then(android_keycode_to_button),
-                )
+                // Global shortcut rows take keys only: pad buttons belong
+                // to the per-pad shortcut rows (PadShortcut, gated above
+                // by pad), so a pad press here leaves the capture pending
+                // instead of eating it.
+                (android_keycode_to_key(keycode), None)
             } else {
                 // Game rows take keyboard keys only: pad-only buttons
                 // leave the capture pending, while D-pad presses land

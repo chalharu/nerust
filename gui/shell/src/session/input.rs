@@ -332,7 +332,13 @@ impl SessionHandle {
             if let SourceButtonId::Pad(std_button) = button {
                 // A disconnect releases like any other release: clear a
                 // fired shortcut so the action stays fireable.
-                if let Some(action) = self.input.pads.shortcut_map.get(&std_button).copied() {
+                if let Some(action) = index.and_then(|index| {
+                    self.input
+                        .pads
+                        .shortcut_map
+                        .get(&(index, std_button))
+                        .copied()
+                }) {
                     self.input.shortcut_held.remove(&action);
                 }
                 // Slot unknown by design (mapping already dropped):
@@ -427,11 +433,17 @@ impl SessionHandle {
                 // The slot gates firing only: releases clear through the
                 // static map so unassigning mid-hold cannot strand an
                 // action unfireable.
-                let action = self.input.pads.shortcut_map.get(&std_button).copied();
+                let action = index.and_then(|index| {
+                    self.input
+                        .pads
+                        .shortcut_map
+                        .get(&(index, std_button))
+                        .copied()
+                });
                 if pressed {
                     // Parked pads never fire shortcuts: without an assigned
-                    // slot there is no player for the action to address, so an
-                    // Off-port pad must not drive the shared pause button.
+                    // slot there is no player for the action to address, so
+                    // an unassigned pad must not drive its shortcut buttons.
                     if first_press && slot.is_some() {
                         return action
                             .filter(|action| self.fire_shortcut(*action))
@@ -1212,7 +1224,7 @@ mod tests {
         next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: None,
-            pad: Some(StandardButton::Guide),
+            pads: vec![Some(StandardButton::Guide)],
         }];
         session.apply_settings(next).unwrap();
         let shortcut =
@@ -1221,6 +1233,73 @@ mod tests {
             shortcut,
             Some(KeyboardShortcut::Session(ShortcutAction::TogglePause))
         ));
+        session.clear_input();
+    }
+
+    #[test]
+    fn shortcut_buttons_route_per_pad() {
+        use nerust_input_traits::{SourceButtonId, StandardButton};
+        use nerust_settings_core::model::input::{ShortcutAction, ShortcutBinding};
+        let mut session = crate::session::test_util::test_session();
+        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(12, "test-pad-12");
+        let pad0 = session.pad_source_for(11);
+        let pad1 = session.pad_source_for(12);
+        // Same action, independent buttons: South on pad 0, Guide on pad 1.
+        let mut next = session.settings_snapshot().clone();
+        next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
+            action: ShortcutAction::TogglePause,
+            key: None,
+            pads: vec![Some(StandardButton::South), Some(StandardButton::Guide)],
+        }];
+        session.apply_settings(next).unwrap();
+        // Pad 0's Guide no longer pauses: the button moved to pad 1.
+        assert!(
+            session
+                .handle_source_button(pad0, SourceButtonId::Pad(StandardButton::Guide), true)
+                .is_none()
+        );
+        session.clear_input();
+        assert!(matches!(
+            session.handle_source_button(pad0, SourceButtonId::Pad(StandardButton::South), true),
+            Some(KeyboardShortcut::Session(ShortcutAction::TogglePause))
+        ));
+        session.clear_input();
+        assert!(matches!(
+            session.handle_source_button(pad1, SourceButtonId::Pad(StandardButton::Guide), true),
+            Some(KeyboardShortcut::Session(ShortcutAction::TogglePause))
+        ));
+        session.clear_input();
+        // Pad 1's South is unbound: no fire.
+        assert!(
+            session
+                .handle_source_button(pad1, SourceButtonId::Pad(StandardButton::South), true)
+                .is_none()
+        );
+        session.clear_input();
+    }
+
+    #[test]
+    fn parked_pad_shortcut_buttons_do_not_fire() {
+        use nerust_input_traits::{SourceButtonId, StandardButton};
+        use nerust_settings_core::model::input::{ShortcutAction, ShortcutBinding};
+        let mut session = crate::session::test_util::test_session();
+        session.note_pad_connected(11, "test-pad-11");
+        let pad = session.pad_source_for(11);
+        let mut next = session.settings_snapshot().clone();
+        next.shared.input.gamepad.pad_ports[0].slot = None;
+        next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
+            action: ShortcutAction::TogglePause,
+            key: None,
+            pads: vec![Some(StandardButton::Guide)],
+        }];
+        session.apply_settings(next).unwrap();
+        assert!(
+            session
+                .handle_source_button(pad, SourceButtonId::Pad(StandardButton::Guide), true)
+                .is_none(),
+            "unassigned pads never fire shortcuts"
+        );
         session.clear_input();
     }
 
@@ -1237,7 +1316,7 @@ mod tests {
         next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: Some(Key::Space),
-            pad: Some(StandardButton::Guide),
+            pads: vec![Some(StandardButton::Guide)],
         }];
         session.apply_settings(next).unwrap();
         session.note_pad_connected(11, "test-pad-11");
@@ -1274,7 +1353,7 @@ mod tests {
         next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: None,
-            pad: Some(StandardButton::Guide),
+            pads: vec![Some(StandardButton::Guide)],
         }];
         session.apply_settings(next).unwrap();
         session.note_pad_connected(11, "test-pad-11");
@@ -1962,7 +2041,7 @@ mod tests {
         next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: None,
-            pad: Some(StandardButton::RightTrigger),
+            pads: vec![Some(StandardButton::RightTrigger)],
         }];
         session.apply_settings(next).unwrap();
         let attachment = AttachmentId::new("test.topology.slot");
@@ -2115,7 +2194,7 @@ mod tests {
             vec![nerust_settings_core::model::input::ShortcutBinding {
                 action: ShortcutAction::TogglePause,
                 key: None,
-                pad: Some(StandardButton::Guide),
+                pads: vec![Some(StandardButton::Guide)],
             }];
         session.apply_settings(next).unwrap();
         let pad = session.pad_source_for(11);
