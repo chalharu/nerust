@@ -49,11 +49,19 @@ impl SessionAdapter {
             .map_err(|error| error.to_string())
     }
 
-    /// Test-only access to the shell handle (pause/resume/reads).
+    /// Test-only mutable access to the shell handle (pause/resume/reads).
     /// Production reaches the session through the typed port traits.
     #[cfg(test)]
     pub(crate) fn handle(&self) -> &nerust_gui_shell::session::SessionHandle {
         &self.session
+    }
+
+    /// Test-only mutable shell access: drives pad events straight into
+    /// the session so port-level flows (pause, gating) run against live
+    /// edge state.
+    #[cfg(test)]
+    pub(crate) fn handle_mut(&mut self) -> &mut nerust_gui_shell::session::SessionHandle {
+        &mut self.session
     }
 
     /// Session-order USB vendors aligned with `pad_descriptors`: entry
@@ -340,7 +348,12 @@ impl EmulationPort for SessionAdapter {
         self.session.set_execution_held(held);
     }
     fn pause(&mut self) {
-        KeyboardPort::clear_input(self);
+        // No input wipe here: the press that caused this pause is still
+        // physically held, and per-tick suspend clears already neutralize
+        // gameplay fields while paused. Wiping edge state re-armed
+        // streaming triggers as fresh presses (press to pause, release to
+        // resume). Focus loss keeps its own full clear: releases may have
+        // been missed there.
         PauseControl::pause(&mut self.session);
     }
     fn resume(&mut self) {
@@ -714,6 +727,67 @@ mod tests {
         assert!(!adapter.loaded());
         assert!(!adapter.paused());
         assert_eq!(adapter.frame_counter(), 0);
+    }
+
+    #[test]
+    fn pause_keeps_held_trigger_edges() {
+        // Press-to-pause/release-to-resume flap: the pause transition
+        // used to full-clear the input, so the still-held trigger's next
+        // falling sample reconstructed as a fresh press and refired the
+        // shortcut. Pausing now preserves edge state; per-tick suspend
+        // clears already neutralize gameplay fields.
+        use nerust_gui_application::{EmulationPort, SettingsPort};
+        use nerust_input_traits::{GamepadAxis, GamepadEvent, StandardButton};
+        use nerust_settings_core::model::input::{ShortcutAction, ShortcutBinding};
+        let (mut adapter, _dir) = test_fixture::loaded_adapter();
+        let mut next = adapter.settings().clone();
+        next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
+            action: ShortcutAction::TogglePause,
+            key: None,
+            pads: vec![Some(StandardButton::RightTrigger)],
+        }];
+        adapter
+            .apply_settings(next)
+            .expect("rebind trigger to pause");
+        adapter.handle_mut().note_pad_connected(11, "test-pad-11");
+        let press = GamepadEvent::Axis {
+            axis: GamepadAxis::RightTrigger,
+            value: 1.0,
+        };
+        assert!(
+            adapter
+                .handle_mut()
+                .apply_gamepad_event(11, press)
+                .is_some(),
+            "full pull fires"
+        );
+        // The shortcut tail pauses through reconcile, exactly like the
+        // frontend route: the hold must survive the transition.
+        adapter.pause();
+        assert!(adapter.paused(), "pause engages");
+        let falling = GamepadEvent::Axis {
+            axis: GamepadAxis::RightTrigger,
+            value: 0.937,
+        };
+        assert!(
+            adapter
+                .handle_mut()
+                .apply_gamepad_event(11, falling)
+                .is_none(),
+            "falling sample stays silent across the pause transition"
+        );
+        let release = GamepadEvent::Axis {
+            axis: GamepadAxis::RightTrigger,
+            value: 0.488,
+        };
+        assert!(
+            adapter
+                .handle_mut()
+                .apply_gamepad_event(11, release)
+                .is_none(),
+            "release fires nothing"
+        );
+        adapter.resume();
     }
 
     #[test]
