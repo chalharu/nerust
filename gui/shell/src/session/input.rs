@@ -230,6 +230,9 @@ impl SessionHandle {
         self.input.pads.device_ids.insert(device_id, guid);
         self.input.pads.register_guid(guid);
         self.input.pads.upsert_descriptor(descriptor);
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!("pad connected: device {device_id} descriptor {descriptor:?}");
+        }
         let old = SourceId::Pad(super::PadTopology::guid_for_transient(device_id));
         self.migrate_source_entries(old, SourceId::Pad(guid));
     }
@@ -321,6 +324,9 @@ impl SessionHandle {
         let Some(guid) = guid else {
             return;
         };
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!("pad disconnected: device {device_id}");
+        }
         let source = SourceId::Pad(guid);
         let index = self.input.pads.pad_index(source);
         let held: Vec<(SourceId, SourceButtonId)> = self

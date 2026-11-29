@@ -380,6 +380,9 @@ impl KeyboardPort for SessionAdapter {
             // Disabled-surface gating releases keyboard holds only. Pads
             // keep their edge state: wiping it here re-armed streaming
             // triggers as fresh presses (see `release_keyboard_presses`).
+            if log::log_enabled!(log::Level::Debug) {
+                log::debug!("key {key:?} while controller disabled: keyboard-scoped release");
+            }
             self.session.release_keyboard_presses();
         }
         shortcut

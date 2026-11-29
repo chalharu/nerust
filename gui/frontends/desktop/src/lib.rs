@@ -508,6 +508,7 @@ impl MainHost {
         match event {
             WindowEvent::Focused(focused) => {
                 if !focused {
+                    log::debug!("focus lost: full input clear");
                     app.clear_input();
                 }
                 app.set_pause(PauseReason::Focus, !focused);
