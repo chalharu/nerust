@@ -71,6 +71,9 @@ impl BindingRowCommands for Store<BindingRow> {
 #[derive(Clone)]
 pub(super) struct BindingPage {
     pub label: Binding<String>,
+    /// Subtitle visibility: blank section labels (shortcuts pages under
+    /// their own tab) collapse instead of leaving an empty header row.
+    pub show_label: Binding<bool>,
     pub rows: Binding<Vec<Keyed<BindingRow>>>,
 }
 
@@ -220,6 +223,9 @@ fn binding_page(
         label: section
             .clone()
             .map(|section| section.map(|section| section.label).unwrap_or_default()),
+        show_label: section
+            .clone()
+            .map(|section| section.is_some_and(|section| !section.label.is_empty())),
         rows: section.map(move |section| {
             let mut cache = cache.borrow_mut();
             let rows = section.map(|section| section.rows).unwrap_or_default();
@@ -950,8 +956,7 @@ fn pad_mapping_pages(
     // Shared refresh root: legs project real values (never unit), so
     // `distinct` lets genuine pad/port edits through while unrelated
     // edits stay silent. Pad writes change pad tables (not keyboard
-    // sections), hence the pad_bindings leg; shortcut captures and
-    // commits re-project the shortcuts view, hence that leg.
+    // sections), hence the pad_bindings leg.
     let mut any = editor
         .binding(vm.gamepads.view.clone(), |view| view.pads.clone(), None)
         .map(|_| ());
@@ -961,10 +966,6 @@ fn pad_mapping_pages(
             .map(|_| ());
         any = any.zip(&one).map(|_| ());
     }
-    let shortcuts_leg = editor
-        .binding(vm.shortcuts.view.clone(), |view| view.clone(), None)
-        .map(|_| ());
-    any = any.zip(&shortcuts_leg).map(|_| ());
     let vm = vm.clone();
     let mut pages: Vec<Keyed<GamepadSystemPage>> = inputs
         .into_iter()
@@ -998,13 +999,18 @@ fn pad_mapping_pages(
     // Trailing Shortcuts sub-tab, mirroring the Controllers page: the
     // same global actions, each showing and capturing this pad's own
     // button. Bindings are per-pad, so every pad tab offers its own
-    // column of the same rows.
+    // column of the same rows. The pad columns live only in the draft
+    // (no projected view carries them), so this section refreshes on
+    // the editor revision: every arm, commit, and clear re-renders.
     let shortcuts_label = I18n::new(crate::display_language(
         editor.vm.general.view.get().language,
     ))
     .text(UiText::Shortcuts);
     let shortcuts_vm = editor.vm.shortcuts.clone();
-    let shortcuts_section = any.clone().map(move |_| {
+    let revision = editor
+        .binding(editor.vm.revision.clone(), |revision| *revision, None)
+        .map(|_| ());
+    let shortcuts_section = revision.map(move |_| {
         vec![BindingSectionView {
             label: String::new(),
             rows: shortcuts_vm.pad_rows(pad, layout),
@@ -1580,25 +1586,30 @@ mod tests {
         );
         // The tab title already names the machine, so machine subtitles
         // name the driven player; the trailing shortcuts page blanks its
-        // subtitle instead of repeating its own tab title.
-        let subtitles: Vec<String> = blocks[0]
+        // subtitle instead of repeating its own tab title, and the blank
+        // header collapses instead of leaving an empty row.
+        let subtitles: Vec<(String, bool)> = blocks[0]
             .model
             .snapshot()
             .system_pages
             .get()
             .iter()
             .flat_map(|page| page.model.snapshot().sections.get())
-            .map(|page| page.model.snapshot().label.get())
+            .map(|page| {
+                let snapshot = page.model.snapshot();
+                (snapshot.label.get(), snapshot.show_label.get())
+            })
             .collect();
         assert!(
             !subtitles.is_empty()
                 && subtitles
                     .iter()
-                    .all(|label| label == "Player 1" || label.is_empty()),
-            "subtitles name the player or stay blank, never the system: {subtitles:?}"
+                    .all(|(label, show)| (*label == "Player 1" && *show)
+                        || (label.is_empty() && !show)),
+            "player subtitles show, blank shortcuts subtitle collapses: {subtitles:?}"
         );
         assert!(
-            subtitles.iter().any(|label| label.is_empty()),
+            subtitles.iter().any(|(label, _)| label.is_empty()),
             "shortcuts page blanks its repeated title: {subtitles:?}"
         );
     }
@@ -1706,6 +1717,53 @@ mod tests {
             current_pad_binding(&snapshot, &other),
             Some(StandardButton::Guide),
             "pad 1 captures independently"
+        );
+        // The committed button re-renders live: subscribing after arming
+        // fires once on the commit with the new cap, so the dialog never
+        // needs a reopen to show it. (Arming itself also re-renders, to
+        // surface the capture prompt.)
+        let third = CaptureTarget::PadShortcut {
+            pad: 0,
+            action: ShortcutAction::TogglePause,
+        };
+        editor
+            .vm
+            .capture
+            .start_capture(third)
+            .expect("third capture starts");
+        let blocks = test_blocks(&editor, &capture, &clear);
+        let page = blocks[0]
+            .model
+            .snapshot()
+            .system_pages
+            .get()
+            .into_iter()
+            .find(|page| page.key == "pad-0-shortcuts")
+            .expect("pad 0 shortcuts sub-tab exists")
+            .model
+            .snapshot();
+        let fires = Rc::new(std::cell::Cell::new(0usize));
+        let _subscription = page.sections.subscribe({
+            let fires = fires.clone();
+            Rc::new(move |_| fires.set(fires.get() + 1))
+        });
+        let subscribed = fires.get();
+        editor.apply_captured_pad(StandardButton::North);
+        assert_eq!(
+            fires.get(),
+            subscribed + 1,
+            "committing the press rebuilds the sub-tab"
+        );
+        let shown = page
+            .sections
+            .get()
+            .iter()
+            .flat_map(|page| page.model.snapshot().rows.get())
+            .map(|row| row.model.snapshot().value.get())
+            .collect::<Vec<_>>();
+        assert!(
+            shown.iter().any(|value| value == "Y"),
+            "rebuilt rows show the new button: {shown:?}"
         );
     }
 

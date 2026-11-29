@@ -50,6 +50,17 @@ mod macos_motion;
 #[cfg(target_os = "macos")]
 mod macos_rumble;
 
+/// Analog trigger pulls surface only as axis travel; the digital
+/// press/release edges some backends also emit never reach the session.
+/// The session owns the single hysteresis edge: letting both through
+/// would share one pressed set between two thresholds, flapping
+/// shortcuts like a chattering switch.
+fn is_analog_trigger(button: GilrsButton) -> bool {
+    matches!(
+        button,
+        GilrsButton::LeftTrigger2 | GilrsButton::RightTrigger2
+    )
+}
 /// gilrs button to shared position button. `C`/`Z` are pre-standard extras
 /// with no shared counterpart and `Unknown` stays silent instead of
 /// guessing; both ride nowhere.
@@ -90,6 +101,27 @@ pub(crate) fn map_axis(axis: GilrsAxis) -> Option<GamepadAxis> {
         GilrsAxis::LeftZ => Some(GamepadAxis::LeftTrigger),
         GilrsAxis::RightZ => Some(GamepadAxis::RightTrigger),
         GilrsAxis::DPadX | GilrsAxis::DPadY | GilrsAxis::Unknown => None,
+    }
+}
+
+/// Squeeze level completing a trigger capture: a deliberate pull, well
+/// below the gameplay press band but far above the noise floor. Mirrors
+/// the Android motion-capture press level so short-travel triggers land
+/// without brushing the stick noise floor.
+pub(crate) const TRIGGER_CAPTURE_LEVEL: f32 = 0.5;
+
+/// Trigger axis to its position button for capture: axis travel is the
+/// only trigger signal the session sees (digital edges are dropped in
+/// `convert`), so capture peels squeezes here instead of waiting for a
+/// press edge that never comes.
+pub(crate) fn trigger_capture_button(axis: GamepadAxis, value: f32) -> Option<StandardButton> {
+    if value < TRIGGER_CAPTURE_LEVEL {
+        return None;
+    }
+    match axis {
+        GamepadAxis::LeftTrigger => Some(StandardButton::LeftTrigger),
+        GamepadAxis::RightTrigger => Some(StandardButton::RightTrigger),
+        _ => None,
     }
 }
 
@@ -169,6 +201,14 @@ impl GilrsPoller {
             GilrsEventType::Disconnected => {
                 self.vendors.remove(&device);
                 GamepadEvent::Disconnected
+            }
+            GilrsEventType::ButtonPressed(button, _)
+            | GilrsEventType::ButtonReleased(button, _)
+                if is_analog_trigger(button) =>
+            {
+                // Dropped on purpose (see `is_analog_trigger`): the pull
+                // below carries the same press as axis travel.
+                return None;
             }
             GilrsEventType::ButtonPressed(button, _) => GamepadEvent::Button {
                 button: map_button(button)?,
@@ -368,6 +408,54 @@ mod tests {
             vec![0, 1, 0],
         );
         assert!(poller_events.is_empty());
+    }
+
+    #[test]
+    fn analog_trigger_pulls_skip_digital_edges() {
+        // Only the two analog pulls drop their digital edges; every other
+        // button keeps press/release delivery.
+        use GilrsButton as B;
+        for button in [
+            B::South,
+            B::East,
+            B::West,
+            B::North,
+            B::Select,
+            B::Mode,
+            B::Start,
+            B::LeftThumb,
+            B::RightThumb,
+            B::LeftTrigger,
+            B::RightTrigger,
+            B::DPadUp,
+            B::DPadDown,
+            B::DPadLeft,
+            B::DPadRight,
+            B::C,
+            B::Z,
+            B::Unknown,
+        ] {
+            assert!(!is_analog_trigger(button), "{button:?} keeps digital edges");
+        }
+        assert!(is_analog_trigger(B::LeftTrigger2));
+        assert!(is_analog_trigger(B::RightTrigger2));
+    }
+
+    #[test]
+    fn trigger_capture_peels_squeezes_not_resting_axes() {
+        use GamepadAxis as A;
+        use StandardButton as S;
+        assert_eq!(
+            trigger_capture_button(A::LeftTrigger, 0.8),
+            Some(S::LeftTrigger)
+        );
+        assert_eq!(
+            trigger_capture_button(A::RightTrigger, 0.5),
+            Some(S::RightTrigger)
+        );
+        assert_eq!(trigger_capture_button(A::LeftTrigger, 0.4), None);
+        assert_eq!(trigger_capture_button(A::LeftStickX, 1.0), None);
+        assert_eq!(trigger_capture_button(A::RightStickY, -1.0), None);
     }
 
     #[test]

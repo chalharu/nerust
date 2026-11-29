@@ -70,6 +70,7 @@ templates:
         - type: Label
           id: binding_section_label
           style: {text: {role: Subtitle, scale: 1.0}}
+          visible: {bind: {path: show_label, source: External}}
           text: {bind: {path: label, source: External}}
         - type: Repeat
           id: bindings

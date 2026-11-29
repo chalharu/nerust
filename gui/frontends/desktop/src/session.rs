@@ -216,11 +216,11 @@ impl SessionAdapter {
 
     /// One frame of peripherals, polled exactly once: pad batch, at most
     /// one motion sample, and the console-global rumble level. When
-    /// `capture_armed` the first pressed button is peeled off for the
-    /// settings dialog and never reaches gameplay; every other event in
-    /// the same batch still does, so hotplug/axis edges are never lost
-    /// during capture. Returns the capture button plus shortcut edges
-    /// for the keyboard-identical tail.
+    /// `capture_armed` the first pressed button (or trigger squeeze) is
+    /// peeled off for the settings dialog and never reaches gameplay;
+    /// every other event in the same batch still does, so hotplug/axis
+    /// edges are never lost during capture. Returns the capture button
+    /// plus shortcut edges for the keyboard-identical tail.
     pub(crate) fn poll_peripherals(
         &mut self,
         capture_armed: bool,
@@ -229,14 +229,24 @@ impl SessionAdapter {
         let mut cuts = Vec::new();
         if let Some(poller) = self.gamepads.poller() {
             for event in poller.poll() {
-                if capture_armed
-                    && captured.is_none()
-                    && matches!(event.event, GamepadEvent::Button { pressed: true, .. })
-                {
-                    if let GamepadEvent::Button { button, .. } = event.event {
+                if capture_armed && captured.is_none() {
+                    // Button presses complete at the edge; trigger pulls
+                    // have no digital edge (dropped in `convert`), so a
+                    // deliberate squeeze completes from axis travel.
+                    let button = match &event.event {
+                        GamepadEvent::Button {
+                            button,
+                            pressed: true,
+                        } => Some(*button),
+                        GamepadEvent::Axis { axis, value } => {
+                            gamepad::trigger_capture_button(*axis, *value)
+                        }
+                        _ => None,
+                    };
+                    if let Some(button) = button {
                         captured = Some(button);
+                        continue;
                     }
-                    continue;
                 }
                 if let Some(cut) = self.session.apply_gamepad_event(event.device, event.event) {
                     cuts.push(cut);
