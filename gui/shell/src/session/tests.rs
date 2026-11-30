@@ -619,6 +619,27 @@ fn fresh_pad_claims_live_free_player_one_on_connect() {
     session.note_pad_disconnected(11);
     session.note_pad_connected(12, "pad-b");
     assert_eq!(slot_of(&session, 1), Some(0), "fresh pad inherits free P1");
+    // The offline holder keeps its row (it resumes P1 only when free).
+    assert_eq!(slot_of(&session, 0), Some(0));
+    // Swap back: the old pad rejoins onto the taken slot, yields, and
+    // claims the free Player 2 instead of double-driving Player 1.
+    session.note_pad_connected(11, "pad-a");
+    assert_eq!(
+        slot_of(&session, 0),
+        Some(1),
+        "rejoining pad yields to live P1"
+    );
+    assert_eq!(slot_of(&session, 1), Some(0));
+    // Both devices learned for the next boot's affinity seed.
+    assert_eq!(
+        session
+            .settings_snapshot()
+            .shared
+            .input
+            .gamepad
+            .device_order,
+        vec!["pad-a".to_string(), "pad-b".to_string()]
+    );
 }
 
 #[test]
@@ -668,6 +689,49 @@ fn slot_of(session: &crate::session::SessionHandle, rank: usize) -> Option<usize
         .pad_ports
         .get(rank)
         .and_then(|port| port.slot)
+}
+
+#[test]
+fn affinity_seed_restores_ranks_regardless_of_connect_order() {
+    use crate::session::test_util::test_session;
+
+    // Next boot's seed: pad B ranked 0, pad A ranked 1. Connecting in
+    // the opposite order must still land each pad on its rank, with
+    // slots following the devices — not the boot order.
+    let mut session = test_session();
+    session
+        .input
+        .pads
+        .seed_known(&["pad-b".to_string(), "pad-a".to_string()]);
+    session.note_pad_connected(11, "pad-a");
+    session.note_pad_connected(12, "pad-b");
+    assert_eq!(
+        session.live_pads(),
+        vec![(0, "pad-b".to_string()), (1, "pad-a".to_string())],
+        "seeded ranks survive a shuffled connect order"
+    );
+    // A connected first and claimed the free P1; B's seeded row points
+    // at the now-taken P1, so B yields and claims P2.
+    assert_eq!(slot_of(&session, 1), Some(0));
+    assert_eq!(slot_of(&session, 0), Some(1));
+}
+
+#[test]
+fn primary_pad_source_skips_offline_affinity_ranks() {
+    use crate::session::test_util::test_session;
+
+    // Rank 0 holds a stale Player-1 row but is offline (swapped out);
+    // rank 1 drives Player 1 live. Opaque winit keys must resolve to
+    // the live pad, never the offline affinity entry.
+    let mut session = test_session();
+    session.note_pad_connected(11, "pad-a");
+    session.note_pad_disconnected(11);
+    session.note_pad_connected(12, "pad-b");
+    assert_eq!(
+        session.primary_pad_source(),
+        Some(session.pad_source_for(12)),
+        "winit keys follow the live P1 pad"
+    );
 }
 
 #[test]

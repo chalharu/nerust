@@ -183,16 +183,18 @@ struct KeyboardMaps {
     source: HashMap<nerust_input_traits::Key, (AttachmentId, DigitalControlId)>,
 }
 
-/// Pad routing tables: connection order, descriptor mirror, live device
+/// Pad routing tables: affinity order, descriptor mirror, live device
 /// ids, per-pad overrides, and the pad shortcut map. Order holds
 /// `PadGuid`s minted from stable device descriptors (falling back to
 /// transient ids when no connect event arrived yet); descriptors survive
-/// device-id reuse and reconnects, so a pad keeps its index (and its
-/// persisted port) across both. Guids are `Copy`: the input hot path
-/// never allocates.
+/// device-id reuse and reconnects, and the construction seed replays the
+/// persisted known-device list, so a pad keeps its index (and its
+/// persisted port) across restarts too. Guids are `Copy`: the input hot
+/// path never allocates.
 struct PadTopology {
-    /// Pad connection order within this boot: `order[i]` is pad `i` for
-    /// the persisted `pad_ports` table.
+    /// Pad affinity order: `order[i]` is pad `i` for the persisted
+    /// `pad_ports` table. Persisted known devices seed the front at
+    /// construction; new devices append in connect order.
     order: Vec<PadGuid>,
     /// Position index for `order`: hot button/axis paths read O(1)
     /// instead of scanning. Rebuilt on connect mutations only (cold).
@@ -643,6 +645,24 @@ impl PadTopology {
         self.descriptor_order.push(descriptor.to_string());
     }
 
+    /// Affinity seed: pre-register known device descriptors (rank order
+    /// from the persisted settings) so a reconnect — even after a
+    /// restart — reuses its rank instead of appending. New devices still
+    /// append in connect order. Idempotent: construction calls it once,
+    /// and already-registered guids keep their index.
+    fn seed_known(&mut self, known: &[String]) {
+        for descriptor in known {
+            let guid = Self::guid_for_descriptor(descriptor);
+            if self.order_index.contains_key(&guid) {
+                continue;
+            }
+            let index = self.order.len();
+            self.order.push(guid);
+            self.order_index.insert(guid, index);
+            self.descriptor_order.push(descriptor.clone());
+        }
+    }
+
     /// Register one descriptor GUID, returning its order index. Cold path
     /// only (connect); hot paths read `order_index` directly.
     fn register_guid(&mut self, guid: PadGuid) -> usize {
@@ -1070,6 +1090,12 @@ impl SessionHandle {
         };
         result.emu.restore(runtime);
         result.rebuild_key_field_map();
+        // Affinity seed: known devices keep their ranks across restarts,
+        // so per-rank settings rows follow the physical pad.
+        result
+            .input
+            .pads
+            .seed_known(&result.settings.snapshot.shared.input.gamepad.device_order);
         result
             .input
             .rebuild_pad_params(&result.settings.snapshot.shared.input.gamepad);

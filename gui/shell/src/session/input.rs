@@ -2,12 +2,13 @@ use nerust_core_traits::peripheral::AccelerationSample;
 use nerust_core_traits::touch::{TouchControl, TouchControlRole, TouchOverlayModel};
 use nerust_input_traits::{
     AbstractKey, AttachmentId, ControlId, DigitalControlId, DigitalInputEvent, GamepadAxis,
-    GamepadEvent, GamepadMotion, InputValue, Key, SourceButtonId, SourceId, StandardButton,
-    apply_deadzone,
+    GamepadEvent, GamepadMotion, InputValue, Key, PadGuid, SourceButtonId, SourceId,
+    StandardButton, apply_deadzone,
 };
 use nerust_settings_core::model::input::{DEFAULT_DEADZONE_PERCENT, ShortcutAction};
 
 use crate::session::{KeyboardShortcut, SessionHandle, field_press::FieldSource};
+use nerust_gui_runtime::settings::SettingsSnapshot;
 
 impl SessionHandle {
     pub fn touch_overlay_model(&self, revision: u64) -> TouchOverlayModel {
@@ -211,11 +212,16 @@ impl SessionHandle {
     /// parked pad and let one player drive another. Skips transients by
     /// rank (see `pad_index`): a pre-connect key never steals pad 0.
     pub fn primary_pad_source(&self) -> Option<SourceId> {
+        // Live holders only: affinity-prefilled offline ranks must not
+        // swallow winit keys meant for the pad in the player's hands.
+        let live: std::collections::HashSet<PadGuid> =
+            self.input.pads.device_ids.values().copied().collect();
         self.input
             .pads
             .order
             .iter()
             .enumerate()
+            .filter(|(_, guid)| live.contains(*guid))
             .find(|(index, _)| self.input.slot_for_index(*index).is_some())
             .map(|(_, guid)| SourceId::Pad(*guid))
     }
@@ -243,65 +249,82 @@ impl SessionHandle {
         self.input.pads.revision += 1;
         let old = SourceId::Pad(super::PadTopology::guid_for_transient(device_id));
         self.migrate_source_entries(old, SourceId::Pad(guid));
-        self.claim_free_player_slot(guid);
+        self.learn_device_and_claim(descriptor, guid);
     }
 
-    /// Connect-time auto-claim: a pad whose settings row parks (`None`)
-    /// takes the lowest player slot with no live holder, so swapping one
-    /// pad for another keeps Player 1 driving without opening the
-    /// dialog. Only `None` rows move: an explicitly slotted pad never
-    /// shifts, and ranks keep their binding rows. Runs through
-    /// `apply_settings`, so the claim persists and rebinds like any
-    /// dialog edit; a parked-then-reconnected pad re-claims a free slot
-    /// (re-park it if that was deliberate). Failures only warn: the
-    /// connect itself already registered above.
-    fn claim_free_player_slot(&mut self, guid: nerust_input_traits::PadGuid) {
+    /// Learn a new device and settle its player slot, in one settings
+    /// write. Learning appends unknown descriptors to the affinity list
+    /// so ranks survive restarts; settling keeps Player 1 driving when
+    /// pads swap. Two rules, in order: a newcomer whose row points at a
+    /// live-held slot yields (parks) first — live drivers never lose
+    /// their slot to a joiner — then a parked (`None`) row claims the
+    /// lowest live-free slot. Explicit rows never move otherwise, and
+    /// ranks keep their binding rows. Runs through `apply_settings`, so
+    /// both persist and rebind like any dialog edit. A
+    /// parked-then-reconnected pad re-claims a free slot (re-park it if
+    /// that was deliberate). Failures only warn: the connect itself
+    /// already registered above.
+    fn learn_device_and_claim(&mut self, descriptor: &str, guid: PadGuid) {
         let Some(&index) = self.input.pads.order_index.get(&guid) else {
             return;
         };
-        // Only `None` rows move: an explicitly slotted pad never shifts.
-        // A missing row counts as parked (grown below).
-        let parked = self
-            .settings
-            .snapshot
-            .shared
-            .input
-            .gamepad
-            .pad_ports
-            .get(index)
-            .is_none_or(|port| port.slot.is_none());
-        if !parked {
-            return;
-        }
-        let live_slots: std::collections::HashSet<usize> = self
+        let live_ranks: std::collections::HashSet<usize> = self
             .input
             .pads
             .device_ids
             .values()
             .filter_map(|guid| self.input.pads.order_index.get(guid).copied())
-            .filter_map(|index| {
-                self.settings
-                    .snapshot
-                    .shared
-                    .input
-                    .gamepad
-                    .pad_ports
-                    .get(index)
-                    .and_then(|port| port.slot)
-            })
             .collect();
-        let Some(free) = [0, 1].into_iter().find(|slot| !live_slots.contains(slot)) else {
-            return;
-        };
-        let mut next = (*self.settings.snapshot).clone();
-        if next.shared.input.gamepad.pad_ports.len() <= index {
-            next.shared
+        let live_slot_of = |snapshot: &SettingsSnapshot, rank: usize| {
+            snapshot
+                .shared
                 .input
                 .gamepad
                 .pad_ports
-                .resize_with(index + 1, Default::default);
+                .get(rank)
+                .and_then(|port| port.slot)
+        };
+        let mut next = (*self.settings.snapshot).clone();
+        let gamepad = &mut next.shared.input.gamepad;
+        if !gamepad.device_order.iter().any(|known| known == descriptor) {
+            gamepad.device_order.push(descriptor.to_string());
         }
-        next.shared.input.gamepad.pad_ports[index].slot = Some(free);
+        let mut changed = gamepad.device_order.len()
+            != self
+                .settings
+                .snapshot
+                .shared
+                .input
+                .gamepad
+                .device_order
+                .len();
+        if gamepad.pad_ports.len() <= index {
+            gamepad.pad_ports.resize_with(index + 1, Default::default);
+        }
+        // Yield first: a slotted row pointing at another live pad's slot
+        // parks, so two live pads never drive one player.
+        if let Some(slot) = gamepad.pad_ports[index].slot
+            && live_ranks.iter().any(|rank| {
+                *rank != index && live_slot_of(&self.settings.snapshot, *rank) == Some(slot)
+            })
+        {
+            gamepad.pad_ports[index].slot = None;
+            changed = true;
+        }
+        // Then claim: a parked row takes the lowest live-free slot.
+        if gamepad.pad_ports[index].slot.is_none() {
+            let live_slots: std::collections::HashSet<usize> = live_ranks
+                .iter()
+                .filter_map(|rank| live_slot_of(&self.settings.snapshot, *rank))
+                .collect();
+            if let Some(free) = [0, 1].into_iter().find(|slot| !live_slots.contains(slot)) {
+                gamepad.pad_ports[index].slot = Some(free);
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
         if let Err(error) = self.apply_settings(next) {
             log::warn!("pad auto-claim failed, pad stays parked: {error}");
         }

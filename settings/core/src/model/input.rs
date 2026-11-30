@@ -28,15 +28,26 @@ pub struct InputSettings {
 
 /// Pad-level preferences shared by every system.
 ///
-/// Open tables, not fixed ports: one entry per connection-order pad,
-/// grown on demand as new pads appear.
+/// Open tables, not fixed ports: one entry per affinity-order pad,
+/// grown on demand as new pads appear. Ranks are device-stable, not
+/// boot-stable: `device_order` remembers every known device, so a
+/// reconnect (even after a restart) reuses its rank — and its slot,
+/// deadzone, and overrides — while a new device appends a fresh row.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct GamepadSettings {
     pub pad_ports: Vec<PadPort>,
+    /// Known device descriptors in rank order (append-only): rank `i`
+    /// names `device_order[i]`'s pad. Learned on connect, persisted
+    /// with the settings, so ranks survive restarts. Descriptors round
+    /// through the session topology, never the wire: two identical pads
+    /// sharing one name still share one rank (descriptor-identity
+    /// trade-off, same as before).
+    #[serde(default)]
+    pub device_order: Vec<String>,
 }
 
-/// One connection-order pad: its player slot, per-device switches,
+/// One affinity-order pad: its player slot, per-device switches,
 /// and stick deadzone. Stick/trigger routing is automatic (see the
 /// session input policy): digital-only consoles get stick substitutes
 /// and trigger doubling, analog consoles take the raw axes.
@@ -101,6 +112,7 @@ impl Default for GamepadSettings {
                 PadPort::default(),
                 PadPort::default(),
             ],
+            device_order: Vec::new(),
         }
     }
 }
@@ -109,7 +121,7 @@ impl Default for GamepadSettings {
 #[serde(default)]
 pub struct SystemInputSettings {
     pub keyboard_profiles: BTreeMap<String, KeyboardProfile>,
-    /// Per-pad game-button overrides, indexed by connection-order pad.
+    /// Per-pad game-button overrides, indexed by affinity-order pad.
     /// Sparse: entries name only remapped `(attachment, control)` pairs;
     /// everything else falls back to the fixed standard layout, so an
     /// empty table behaves exactly like the old build. Absolute
@@ -444,6 +456,11 @@ mod tests {
         );
         assert_eq!(gamepad.pad_ports[0].slot, Some(0));
         assert_eq!(gamepad.pad_ports[1].slot, None);
+        // Affinity list starts empty and old files parse without it.
+        assert!(gamepad.device_order.is_empty(), "no known devices yet");
+        let migrated_settings: super::GamepadSettings =
+            serde_json::from_str(r#"{"pad_ports": []}"#).expect("old settings parse");
+        assert!(migrated_settings.device_order.is_empty());
         assert_eq!(gamepad.pad_ports[2].slot, None);
         // Old saves lack the device flags: they migrate on.
         let migrated: super::PadPort =

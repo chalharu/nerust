@@ -7,7 +7,7 @@ use super::{
 };
 
 /// Sub-view model for the per-pad gamepads screen: each
-/// connection-order pad carries its own deadzone plus its player port.
+/// affinity-order pad carries its own deadzone plus its player port.
 /// Projected once per editor state, global like shortcuts (pads are not
 /// per-system, though their button overrides are).
 #[derive(Clone)]
@@ -30,7 +30,7 @@ impl GamepadViewModel {
         }
     }
 
-    /// Stick deadzone for one connection-order pad in percent, clamped
+    /// Stick deadzone for one affinity-order pad in percent, clamped
     /// to the schema range. Sticks vary per unit, so the deadzone rides
     /// the pad, never a global.
     pub fn set_deadzone(
@@ -43,7 +43,7 @@ impl GamepadViewModel {
         })
     }
 
-    /// Port for one connection-order pad (`None` parks it). Assigning a
+    /// Port for one affinity-order pad (`None` parks it). Assigning a
     /// port clears the same port on every other pad (exclusive assign:
     /// one player, one pad), mirroring the Android radio semantics.
     /// Pads past the table never reach here (their rows do not exist),
