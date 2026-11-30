@@ -40,7 +40,7 @@ pub trait RumbleSink {
 }
 
 /// Per-device capability flags. Motion comes from the IMU reader only;
-/// rumble is absent on backends without force feedback (e.g. macOS).
+/// rumble is absent on backends without force feedback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capability {
     pub rumble: bool,
@@ -86,33 +86,27 @@ impl RumbleSink for FakeSink {
     }
 }
 
-/// Test-only motion source: replays one scripted sample per poll, then
-/// parks at `None`. Pins the poll-to-apply seam without hardware.
-#[derive(Debug, Default)]
-pub struct FakeMotionSource {
-    samples: Vec<GamepadMotion>,
-}
-
-impl FakeMotionSource {
-    pub fn new(samples: Vec<GamepadMotion>) -> Self {
-        Self { samples }
-    }
-}
-
-impl MotionSource for FakeMotionSource {
-    fn poll_motion(&mut self) -> Option<GamepadMotion> {
-        if self.samples.is_empty() {
-            None
-        } else {
-            Some(self.samples.remove(0))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::{GamepadAxis, StandardButton};
+    use crate::source::{GamepadAxis, GamepadMotion, StandardButton};
+
+    /// Inline replay stub: the shared fake stays poll-only, so the one
+    /// motion test owns its two-sample script locally.
+    #[derive(Debug, Default)]
+    struct ReplayMotion {
+        samples: Vec<GamepadMotion>,
+    }
+
+    impl MotionSource for ReplayMotion {
+        fn poll_motion(&mut self) -> Option<GamepadMotion> {
+            if self.samples.is_empty() {
+                None
+            } else {
+                Some(self.samples.remove(0))
+            }
+        }
+    }
 
     #[test]
     fn fake_source_drains_in_order() {
@@ -160,12 +154,13 @@ mod tests {
 
     #[test]
     fn fake_motion_source_replays_one_sample_per_poll() {
-        use crate::source::GamepadMotion;
         let sample = |x: f32| GamepadMotion {
             gyro: [0.0; 3],
             accel: [x, 0.0, 0.0],
         };
-        let mut source = FakeMotionSource::new(vec![sample(1.0), sample(-1.0)]);
+        let mut source = ReplayMotion {
+            samples: vec![sample(1.0), sample(-1.0)],
+        };
         assert_eq!(source.poll_motion().map(|m| m.accel[0]), Some(1.0));
         assert_eq!(source.poll_motion().map(|m| m.accel[0]), Some(-1.0));
         assert_eq!(source.poll_motion(), None, "scripted samples run out");

@@ -11,8 +11,7 @@ mod source;
 mod topology;
 
 pub use backend::{
-    Capability, DeviceEvent, FakeMotionSource, FakeSink, FakeSource, MotionSource, PollSource,
-    RumbleSink,
+    Capability, DeviceEvent, FakeSink, FakeSource, MotionSource, PollSource, RumbleSink,
 };
 pub use devices::{
     BUILTIN_KEYBOARD_MEMBER, Controller, ControllerCollection, ControllerHub, FieldEntry,
@@ -34,8 +33,8 @@ pub use profile::{
     port_index_for_slot,
 };
 pub use source::{
-    CARTRIDGE_ACCEL_MAX_G, GamepadAxis, GamepadEvent, GamepadMotion, NINTENDO_VENDOR_ID, PadGuid,
-    PadLayout, SONY_VENDOR_ID, SourceButtonId, SourceId, StandardButton, apply_deadzone,
+    CARTRIDGE_ACCEL_MAX_G, GamepadAxis, GamepadEvent, GamepadMotion, PadGuid, SourceButtonId,
+    SourceId, StandardButton, apply_deadzone,
 };
 pub use topology::{
     AnalogControlDescriptor, AttachmentSlotDescriptor, ControlDescriptor, DeviceDescriptor,

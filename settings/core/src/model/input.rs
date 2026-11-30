@@ -6,13 +6,12 @@ use nerust_input_traits::{AttachmentId, DigitalControlId, StandardButton};
 
 pub const IMPLICIT_PROFILE_ID: &str = "default";
 
-/// Default stick deadzone in percent. Must be one of `DEADZONE_STEPS:
-/// the choice rows show blank for off-list values.
+/// Default stick deadzone in percent.
 pub const DEFAULT_DEADZONE_PERCENT: u8 = 10;
 
 /// Hard ceiling for per-pad deadzones in percent: the schema range for
-/// file-loaded and direct sets. The settings UI offers `DEADZONE_STEPS`
-/// (0..=30); wider values stay representable for worn sticks.
+/// file-loaded and direct sets. The desktop slider spans it; Android
+/// offers `DEADZONE_STEPS`, so files may carry values off that list.
 pub const DEADZONE_MAX_PERCENT: u8 = 90;
 
 /// Deadzone choices offered by the settings UI (common range; the schema

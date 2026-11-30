@@ -4,12 +4,39 @@
 //! HID topology (ports, slots, pad caps) lives here so viewmodels and
 //! frontends format through one home instead of each owning a copy.
 
-use nerust_input_traits::{PadLayout, StandardButton};
+use nerust_input_traits::StandardButton;
 
 use crate::{
     i18n::{I18n, UiText},
     model::language::AppLanguage,
 };
+
+/// Face-button naming by vendor. Positions stay canonical for bindings;
+/// only the displayed glyph follows the pad in hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PadLayout {
+    Sony,
+    Nintendo,
+    /// Xbox diamond; also the fallback for unknown vendors.
+    #[default]
+    Xbox,
+}
+
+/// USB vendor ids that select a naming diamond.
+pub const SONY_VENDOR_ID: u16 = 0x054C;
+pub const NINTENDO_VENDOR_ID: u16 = 0x057E;
+
+impl PadLayout {
+    /// Vendor to naming. Unknown or absent VIDs fall back to Xbox, the
+    /// most common PC-pad diamond.
+    pub fn for_vendor(vendor: Option<u16>) -> Self {
+        match vendor {
+            Some(SONY_VENDOR_ID) => Self::Sony,
+            Some(NINTENDO_VENDOR_ID) => Self::Nintendo,
+            _ => Self::Xbox,
+        }
+    }
+}
 
 /// Cap print for one pad button: the single home for the
 /// position-to-glyph table. Positions are the binding identity
@@ -75,17 +102,6 @@ pub fn pad_label(i18n: I18n, index: usize) -> String {
     }
 }
 
-/// Pad heading: the OS device name when the rank is connected, else the
-/// rank label above. Ranks are stable (disconnects keep their order
-/// entry), so the fallback never misnames a reconnect.
-pub fn pad_display_name(i18n: I18n, index: usize, name: &str) -> String {
-    if name.is_empty() {
-        pad_label(i18n, index)
-    } else {
-        name.to_string()
-    }
-}
-
 /// Description for a controller-slot choice row: which port the row drives
 /// is in the row label, so the description only states the action.
 pub fn slot_description(i18n: I18n) -> String {
@@ -113,14 +129,10 @@ mod tests {
     }
 
     #[test]
-    fn pad_display_name_prefers_device_name() {
+    fn pad_label_numbers_ranks_in_both_languages() {
+        assert_eq!(pad_label(en(), 0), "Gamepad 1");
         assert_eq!(
-            pad_display_name(en(), 0, "Wireless Controller"),
-            "Wireless Controller"
-        );
-        assert_eq!(pad_display_name(en(), 0, ""), "Gamepad 1");
-        assert_eq!(
-            pad_display_name(I18n::new(AppLanguage::Japanese), 1, ""),
+            pad_label(I18n::new(AppLanguage::Japanese), 1),
             "ゲームパッド 2"
         );
     }
@@ -132,29 +144,30 @@ mod tests {
     #[test]
     fn pad_buttons_follow_vendor_layout() {
         use StandardButton as Pad;
-        use nerust_input_traits::PadLayout as Layout;
-        assert_eq!(pad_cap(Pad::South, Layout::Sony), "×");
-        assert_eq!(pad_cap(Pad::East, Layout::Sony), "○");
-        assert_eq!(pad_cap(Pad::South, Layout::Nintendo), "B");
-        assert_eq!(pad_cap(Pad::East, Layout::Nintendo), "A");
-        assert_eq!(pad_cap(Pad::South, Layout::Xbox), "A");
-        assert_eq!(pad_cap(Pad::East, Layout::Xbox), "B");
-        assert_eq!(pad_cap(Pad::Guide, Layout::Sony), "Guide");
-        assert_eq!(pad_cap(Pad::LeftShoulder, Layout::Nintendo), "LB");
+        assert_eq!(pad_cap(Pad::South, PadLayout::Sony), "×");
+        assert_eq!(pad_cap(Pad::East, PadLayout::Sony), "○");
+        assert_eq!(pad_cap(Pad::South, PadLayout::Nintendo), "B");
+        assert_eq!(pad_cap(Pad::East, PadLayout::Nintendo), "A");
+        assert_eq!(pad_cap(Pad::South, PadLayout::Xbox), "A");
+        assert_eq!(pad_cap(Pad::East, PadLayout::Xbox), "B");
+        assert_eq!(pad_cap(Pad::Guide, PadLayout::Sony), "Guide");
+        assert_eq!(pad_cap(Pad::LeftShoulder, PadLayout::Nintendo), "LB");
     }
 
     #[test]
     fn layout_for_vendor_pins_sony_nintendo_and_fallback() {
-        use nerust_input_traits::PadLayout as Layout;
-        use nerust_input_traits::{NINTENDO_VENDOR_ID, SONY_VENDOR_ID};
-        assert_eq!(Layout::for_vendor(Some(SONY_VENDOR_ID)), Layout::Sony);
+        assert_eq!(PadLayout::for_vendor(Some(SONY_VENDOR_ID)), PadLayout::Sony);
         assert_eq!(
-            Layout::for_vendor(Some(NINTENDO_VENDOR_ID)),
-            Layout::Nintendo
+            PadLayout::for_vendor(Some(NINTENDO_VENDOR_ID)),
+            PadLayout::Nintendo
         );
-        assert_eq!(Layout::for_vendor(Some(0x045E)), Layout::Xbox);
-        assert_eq!(Layout::for_vendor(None), Layout::Xbox);
-        assert_eq!(Layout::default(), Layout::Xbox);
+        assert_eq!(
+            PadLayout::for_vendor(Some(0x1234)),
+            PadLayout::Xbox,
+            "unknown VIDs fall back to Xbox"
+        );
+        assert_eq!(PadLayout::for_vendor(None), PadLayout::Xbox);
+        assert_eq!(PadLayout::default(), PadLayout::Xbox);
     }
 
     #[test]
