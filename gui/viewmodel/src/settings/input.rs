@@ -1,13 +1,14 @@
 use std::{rc::Rc, sync::Arc};
 
 use nerust_core_traits::identity::SystemId;
-use nerust_input_traits::{AttachmentId, ControllerProfile, PadLayout, SlotInfo, StandardButton};
+use nerust_input_traits::{AttachmentId, ControllerProfile, SlotInfo, StandardButton};
 use nerust_settings_core::{
     bindings::descriptors::KeyboardBindingDescriptor,
     bindings::{conflicting_keys, descriptors::keyboard_binding_sections},
     editor::{CaptureTarget, current_binding_key, current_pad_game_binding},
     i18n::{I18n, UiText},
     input::clear_multi_port_conflicts,
+    labels::PadLayout,
 };
 use nerust_system_traits::factory::CoreFactory;
 

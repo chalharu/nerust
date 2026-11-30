@@ -2,15 +2,47 @@ use nerust_settings_core::{
     bindings::descriptors::{ShortcutDescriptor, shortcut_descriptors},
     editor::CaptureTarget,
     i18n::{I18n, UiText},
+    labels::{PadLayout, pad_cap},
+    model::{input::ShortcutAction, language::AppLanguage},
 };
 
 use super::{
     EditorState,
-    dto::{BindingRowView, BindingSectionView},
+    dto::{BindingRowView, BindingSectionView, BindingValueView},
     editor::SettingsEditor,
     input::binding_value,
     property::ReadOnlyObservableProperty,
 };
+
+/// Pad-column shortcut state: per-action pad buttons plus whatever
+/// makes rows re-render (capture arm, display language). Keyboard values
+/// and machine tables never enter this projection, so unrelated edits
+/// stay silent where the global revision used to refire everything.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PadShortcutsState {
+    pub language: AppLanguage,
+    pub capture_target: Option<CaptureTarget>,
+    pub bindings: Vec<(
+        ShortcutAction,
+        Vec<Option<nerust_input_traits::StandardButton>>,
+    )>,
+}
+
+fn project_pad_state(state: &EditorState) -> PadShortcutsState {
+    PadShortcutsState {
+        language: super::state::display_i18n(state).language(),
+        capture_target: state.capture_target.clone(),
+        bindings: state
+            .draft
+            .shared
+            .input
+            .shortcuts
+            .keyboard
+            .iter()
+            .map(|binding| (binding.action, binding.pads.clone()))
+            .collect(),
+    }
+}
 
 /// Sub-view model for the global shortcuts section. Projected once per
 /// editor state, independent of registered systems: shortcuts are global
@@ -19,32 +51,38 @@ use super::{
 pub struct ShortcutsViewModel {
     editor: SettingsEditor,
     pub view: ReadOnlyObservableProperty<BindingSectionView>,
+    pub pad_state: ReadOnlyObservableProperty<PadShortcutsState>,
 }
 
 impl ShortcutsViewModel {
     pub fn new(editor: &SettingsEditor) -> Self {
         let current = editor.current();
         let initial = project_view(&current);
+        let initial_pads = project_pad_state(&current);
         drop(current);
         let view = editor
             .projections()
             .register("shortcuts", initial, project_view);
+        let pad_state =
+            editor
+                .projections()
+                .register("shortcuts_pads", initial_pads, project_pad_state);
         Self {
             editor: editor.clone(),
             view,
+            pad_state,
         }
     }
 
-    /// Per-pad shortcut rows: the same global actions, each showing one
-    /// pad's button. Captures and commits route through the pad's own
-    /// `PadShortcut` target, so pads never overwrite each other.
-    pub fn pad_rows(
-        &self,
+    /// Per-pad shortcut rows from projected state: the same global
+    /// actions, each showing one pad's button. Pure over the state, so
+    /// any narrow subscription (not just the global revision) can feed it.
+    pub fn pad_section_rows(
+        state: &PadShortcutsState,
         pad: usize,
-        layout: nerust_input_traits::PadLayout,
+        layout: PadLayout,
     ) -> Vec<BindingRowView> {
-        let current = self.editor.current();
-        let i18n = super::state::display_i18n(&current);
+        let i18n = I18n::new(state.language);
         shortcut_descriptors()
             .iter()
             .map(|desc| {
@@ -52,15 +90,19 @@ impl ShortcutsViewModel {
                     pad,
                     action: desc.action,
                 };
-                let value = if current.capture_target.as_ref() == Some(&target) {
-                    super::dto::BindingValueView::Capturing(i18n.text(UiText::CapturePromptPad))
+                let button = state
+                    .bindings
+                    .iter()
+                    .find(|(action, _)| *action == desc.action)
+                    .and_then(|(_, pads)| pads.get(pad).copied().flatten());
+                let value = if state.capture_target.as_ref() == Some(&target) {
+                    BindingValueView::Capturing(i18n.text(UiText::CapturePromptPad))
                 } else {
-                    match nerust_settings_core::editor::current_pad_binding(&current.draft, &target)
-                    {
-                        Some(button) => super::dto::BindingValueView::Bound(
-                            nerust_settings_core::labels::pad_cap(button, layout).to_string(),
-                        ),
-                        None => super::dto::BindingValueView::Unbound(i18n.text(UiText::Unbound)),
+                    match button {
+                        Some(button) => {
+                            BindingValueView::Bound(pad_cap(button, layout).to_string())
+                        }
+                        None => BindingValueView::Unbound(i18n.text(UiText::Unbound)),
                     }
                 };
                 BindingRowView {
@@ -74,6 +116,27 @@ impl ShortcutsViewModel {
                 }
             })
             .collect()
+    }
+
+    /// Per-pad shortcut rows: the same global actions, each showing one
+    /// pad's button. Captures and commits route through the pad's own
+    /// `PadShortcut` target, so pads never overwrite each other.
+    pub fn pad_rows(&self, pad: usize, layout: PadLayout) -> Vec<BindingRowView> {
+        let current = self.editor.current();
+        let state = PadShortcutsState {
+            language: super::state::display_i18n(&current).language(),
+            capture_target: current.capture_target.clone(),
+            bindings: current
+                .draft
+                .shared
+                .input
+                .shortcuts
+                .keyboard
+                .iter()
+                .map(|binding| (binding.action, binding.pads.clone()))
+                .collect(),
+        };
+        Self::pad_section_rows(&state, pad, layout)
     }
 }
 
@@ -155,7 +218,7 @@ mod tests {
         // own binding, not a mirror.
         let rows = vm
             .shortcuts
-            .pad_rows(0, nerust_input_traits::PadLayout::Xbox);
+            .pad_rows(0, nerust_settings_core::labels::PadLayout::Xbox);
         let pause = rows
             .iter()
             .find(|row| {
@@ -173,7 +236,7 @@ mod tests {
         );
         let other = vm
             .shortcuts
-            .pad_rows(1, nerust_input_traits::PadLayout::Xbox);
+            .pad_rows(1, nerust_settings_core::labels::PadLayout::Xbox);
         let pause = other
             .iter()
             .find(|row| {

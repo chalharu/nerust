@@ -77,7 +77,7 @@ pub enum ValidationIssueKind {
         button: nerust_input_traits::StandardButton,
         /// Naming diamond for the button cap. Game rows carry their pad's
         /// layout; shortcut rows carry the conflicting pad's.
-        layout: nerust_input_traits::PadLayout,
+        layout: nerust_settings_core::labels::PadLayout,
         labels: Vec<String>,
     },
     ExclusiveMember {

@@ -2,8 +2,9 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use crate::settings::catalog::FactoryCatalog;
 use crate::settings::topology_adapter::build_topology;
-use nerust_input_traits::{InputAssignments, InputPorts, PadLayout};
+use nerust_input_traits::{InputAssignments, InputPorts};
 use nerust_settings_core::bindings::{BindingIndex, conflicting_keys_indexed};
+use nerust_settings_core::labels::PadLayout;
 use nerust_settings_core::model::input::ShortcutAction;
 use nerust_settings_core::model::snapshot::SettingsSnapshot;
 use nerust_system_traits::factory::CoreFactory;
