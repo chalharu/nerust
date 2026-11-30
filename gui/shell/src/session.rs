@@ -206,10 +206,10 @@ struct PadTopology {
     /// Live frontend device id to pad guid. Dropped on disconnect; the
     /// order entry stays so a reconnect reuses the index.
     device_ids: HashMap<i32, PadGuid>,
-    /// USB vendor per pad guid, recorded on connect when the backend
-    /// knows it (gilrs reports it; Android JNI does not yet). Display
-    /// only: button-label layout resolution. Absent means unknown.
-    vendor_by_guid: HashMap<PadGuid, u16>,
+    /// Topology revision: bumped on every connect/disconnect so the
+    /// settings dialog can poll one integer per frame and only rebuild
+    /// its pad list when something actually changed.
+    revision: u64,
     /// Per-pad game-button overrides: pad order index → position button →
     /// override plus the rebind-fused dpad context, so commits never
     /// walk the topology per edge. Sparse (only remapped pairs).
@@ -261,17 +261,15 @@ struct InputDept {
     /// decides what an axis means.
     stick_substitute: [bool; 2],
     trigger_alias: bool,
-    /// Assigned player slot per pad order index. Rebuilt with deadzones
-    /// at every rebind, so hot paths read one vec, never the settings
-    /// snapshot.
-    pad_slot: Vec<Option<usize>>,
-    /// Per-pad stick deadzone (percent), hat enable, and stick enables,
-    /// snapshotted from the settings table at every rebind. The hot
-    /// axis/button paths read this instead of chasing the settings
-    /// snapshot per event.
-    pad_deadzone: Vec<u8>,
-    pad_hat: Vec<bool>,
-    pad_stick: Vec<[bool; 2]>,
+    /// Assigned player slot per pad order index, rebuilt at every
+    /// rebind. Sparse: unassigned pads simply have no entry.
+    pad_slot: HashMap<usize, usize>,
+    /// Per-pad stick deadzone as a fraction, hat enable, and stick
+    /// enables, snapshotted from the settings table at every rebind.
+    /// Sparse like the slot table: missing rows read as defaults.
+    pad_deadzone: HashMap<usize, f32>,
+    pad_hat: HashMap<usize, bool>,
+    pad_stick: HashMap<usize, [bool; 2]>,
     /// Abstract→(attachment, control, dpad) routes for the live
     /// assignments, fused at every rebind. Press/release edges resolve
     /// here instead of walking the topology per edge.
@@ -293,7 +291,7 @@ impl InputDept {
                 order_index: HashMap::new(),
                 descriptor_order: Vec::new(),
                 device_ids: HashMap::new(),
-                vendor_by_guid: HashMap::new(),
+                revision: 0,
                 binding_map: Vec::new(),
                 shortcut_map: HashMap::new(),
             },
@@ -305,10 +303,10 @@ impl InputDept {
             press_state: field_press::FieldPressState::default(),
             stick_substitute: [true; 2],
             trigger_alias: true,
-            pad_slot: Vec::new(),
-            pad_deadzone: Vec::new(),
-            pad_hat: Vec::new(),
-            pad_stick: Vec::new(),
+            pad_slot: HashMap::new(),
+            pad_deadzone: HashMap::new(),
+            pad_hat: HashMap::new(),
+            pad_stick: HashMap::new(),
             abstract_route: HashMap::new(),
         }
     }
@@ -457,27 +455,28 @@ impl InputDept {
         &mut self,
         gamepad: &nerust_settings_core::model::input::GamepadSettings,
     ) {
-        // Same width rule as the binding map; missing rows read as
-        // defaults (deadzone 10, hat on), so late connects still play.
-        let width = self
-            .pads
-            .order
-            .len()
-            .max(gamepad.pad_ports.len())
-            .max(self.pads.binding_map.len());
-        self.pad_deadzone.resize(
-            width,
-            nerust_settings_core::model::input::DEFAULT_DEADZONE_PERCENT,
-        );
-        self.pad_hat.resize(width, true);
-        self.pad_stick.resize(width, [true; 2]);
-        self.pad_slot.resize(width, None);
+        // Sparse tables: only configured rows exist; missing rows read as
+        // defaults (deadzone 10, hat on, unassigned), so late connects and
+        // longer port tables still play with no width bookkeeping.
+        self.pad_deadzone.clear();
+        self.pad_hat.clear();
+        self.pad_stick.clear();
+        self.pad_slot.clear();
         let live = self.current_assignments.slots().len();
         for (index, port) in gamepad.pad_ports.iter().enumerate() {
-            self.pad_deadzone[index] = port.deadzone_percent;
-            self.pad_hat[index] = port.dpad_enabled;
-            self.pad_stick[index] = [port.left_stick_enabled, port.right_stick_enabled];
-            self.pad_slot[index] = port.slot.filter(|_| live > 0).map(|s| s.min(live - 1));
+            self.pad_deadzone.insert(
+                index,
+                f32::from(
+                    port.deadzone_percent
+                        .clamp(0, nerust_settings_core::model::input::DEADZONE_MAX_PERCENT),
+                ) / 100.0,
+            );
+            self.pad_hat.insert(index, port.dpad_enabled);
+            self.pad_stick
+                .insert(index, [port.left_stick_enabled, port.right_stick_enabled]);
+            if let Some(slot) = port.slot.filter(|_| live > 0).map(|s| s.min(live - 1)) {
+                self.pad_slot.insert(index, slot);
+            }
         }
         const ABSTRACTS: [AbstractKey; 19] = {
             use AbstractKey as A;
@@ -668,9 +667,9 @@ impl PadTopology {
 
 impl InputDept {
     /// Assigned player slot for one pad order index, from the rebind
-    /// snapshot. `None` parks the pad.
+    /// snapshot. Missing rows park the pad.
     fn slot_for_index(&self, index: usize) -> Option<usize> {
-        self.pad_slot.get(index).copied().flatten()
+        self.pad_slot.get(&index).copied()
     }
 
     /// Assigned player slot for one source: pad order into the persisted

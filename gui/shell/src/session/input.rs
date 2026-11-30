@@ -5,9 +5,7 @@ use nerust_input_traits::{
     GamepadEvent, GamepadMotion, InputValue, Key, SourceButtonId, SourceId, StandardButton,
     apply_deadzone,
 };
-use nerust_settings_core::model::input::{
-    DEADZONE_MAX_PERCENT, DEFAULT_DEADZONE_PERCENT, ShortcutAction,
-};
+use nerust_settings_core::model::input::{DEFAULT_DEADZONE_PERCENT, ShortcutAction};
 
 use crate::session::{KeyboardShortcut, SessionHandle, field_press::FieldSource};
 
@@ -97,6 +95,12 @@ impl SessionHandle {
         if let Some(handle) = self.host_peripherals().accelerometer.as_ref() {
             handle.publish(AccelerationSample::new(motion.accel[0], motion.accel[1]));
         }
+    }
+
+    /// Whether a motion cartridge is bound: without one, polling the
+    /// platform IMU only burns a per-frame hardware enumeration.
+    pub fn has_accelerometer(&self) -> bool {
+        self.host_peripherals().accelerometer.is_some()
     }
 
     /// Console-requested rumble intensity for the frontend sink (0 when no
@@ -230,9 +234,7 @@ impl SessionHandle {
         self.input.pads.device_ids.insert(device_id, guid);
         self.input.pads.register_guid(guid);
         self.input.pads.upsert_descriptor(descriptor);
-        if log::log_enabled!(log::Level::Debug) {
-            log::debug!("pad connected: device {device_id} descriptor {descriptor:?}");
-        }
+        self.input.pads.revision += 1;
         let old = SourceId::Pad(super::PadTopology::guid_for_transient(device_id));
         self.migrate_source_entries(old, SourceId::Pad(guid));
     }
@@ -244,50 +246,44 @@ impl SessionHandle {
         &self.input.pads.descriptor_order
     }
 
-    /// USB vendor for one frontend device id, recorded when the backend
-    /// reports it at connect. Display only (button-label layout); unknown
-    /// backends never call, and their pads read `None`.
-    pub fn note_pad_vendor(&mut self, device_id: i32, vendor: u16) {
-        if let Some(guid) = self.input.pads.device_ids.get(&device_id).copied() {
-            self.input.pads.vendor_by_guid.insert(guid, vendor);
-        } else {
-            log::warn!("ignoring pad vendor for unknown device id {device_id}");
-        }
+    /// Topology revision for the settings dialog: connect/disconnect bump
+    /// it, so the per-frame poll compares one integer and only rebuilds
+    /// the pad list when something actually changed. Vendors never enter
+    /// the kernel: the frontend resolves display layouts from its own
+    /// backend records.
+    pub fn pad_topology_revision(&self) -> u64 {
+        self.input.pads.revision
     }
 
-    /// Session-order vendors aligned with [`Self::pad_descriptors`]:
-    /// `vendors[i]` is pad `i`'s USB vendor id, if its backend reported
-    /// one. The settings dialog snapshots this at open alongside the
-    /// pad count, so rows keep their pad's naming while open.
-    pub fn pad_vendors(&self) -> Vec<Option<u16>> {
+    /// Frontend device id behind one session-order pad index, if that pad
+    /// is live. The frontend joins this with its own backend records
+    /// (e.g. USB vendors) without the kernel storing display state.
+    pub fn pad_device_for_index(&self, index: usize) -> Option<i32> {
+        let guid = self.input.pads.order.get(index)?;
         self.input
             .pads
-            .order
+            .device_ids
             .iter()
-            .map(|guid| self.input.pads.vendor_by_guid.get(guid).copied())
-            .collect()
+            .find(|(_, live)| *live == guid)
+            .map(|(device, _)| *device)
     }
 
-    /// Live-connected pads for the settings dialog: session-order index,
-    /// descriptor, and USB vendor per pad. Disconnects drop from this
-    /// list (their order entry stays, so a reconnect reuses its index);
-    /// the dialog rebuilds its blocks from it on hotplug. Sorted by
-    /// session index so ranks never shuffle under the dialog.
-    pub fn live_pads(&self) -> Vec<(usize, String, Option<u16>)> {
+    /// Live-connected pads for the settings dialog: session-order index
+    /// and descriptor per pad. Disconnects drop from this list (their
+    /// order entry stays, so a reconnect reuses its index); the dialog
+    /// rebuilds its blocks from it on hotplug. Sorted by session index
+    /// so ranks never shuffle under the dialog.
+    pub fn live_pads(&self) -> Vec<(usize, String)> {
         let pads = &self.input.pads;
-        let mut live: Vec<(usize, String, Option<u16>)> = pads
+        let mut live: Vec<(usize, String)> = pads
             .device_ids
             .values()
             .filter_map(|guid| {
                 let index = *pads.order_index.get(guid)?;
-                Some((
-                    index,
-                    pads.descriptor_order.get(index)?.clone(),
-                    pads.vendor_by_guid.get(guid).copied(),
-                ))
+                Some((index, pads.descriptor_order.get(index)?.clone()))
             })
             .collect();
-        live.sort_by_key(|(index, _, _)| *index);
+        live.sort_by_key(|(index, _)| *index);
         live
     }
 
@@ -324,9 +320,7 @@ impl SessionHandle {
         let Some(guid) = guid else {
             return;
         };
-        if log::log_enabled!(log::Level::Debug) {
-            log::debug!("pad disconnected: device {device_id}");
-        }
+        self.input.pads.revision += 1;
         let source = SourceId::Pad(guid);
         let index = self.input.pads.pad_index(source);
         let held: Vec<(SourceId, SourceButtonId)> = self
@@ -385,16 +379,9 @@ impl SessionHandle {
         pressed: bool,
     ) -> Option<KeyboardShortcut> {
         let first_press = if pressed {
-            let fresh = self.input.pressed.insert((source, button));
-            if log::log_enabled!(log::Level::Debug) {
-                log::debug!("pressed insert: {source:?} {button:?} fresh={fresh}");
-            }
-            fresh
+            self.input.pressed.insert((source, button))
         } else {
-            let had = self.input.pressed.remove(&(source, button));
-            if log::log_enabled!(log::Level::Debug) {
-                log::debug!("pressed remove: {source:?} {button:?} had={had}");
-            }
+            self.input.pressed.remove(&(source, button));
             false
         };
 
@@ -425,9 +412,6 @@ impl SessionHandle {
                             .map(Self::shortcut_kind);
                     }
                 } else if let Some(action) = action {
-                    if log::log_enabled!(log::Level::Debug) {
-                        log::debug!("shortcut release: key {key:?} clears {action:?}");
-                    }
                     self.input.shortcut_held.remove(&action);
                 }
                 None
@@ -466,11 +450,6 @@ impl SessionHandle {
                             .map(Self::shortcut_kind);
                     }
                 } else if let Some(action) = action {
-                    if log::log_enabled!(log::Level::Debug) {
-                        log::debug!(
-                            "shortcut release: pad {source:?} {std_button:?} clears {action:?}"
-                        );
-                    }
                     self.input.shortcut_held.remove(&action);
                 }
                 None
@@ -482,11 +461,7 @@ impl SessionHandle {
     /// returns it; further presses while held suppress. Releases clear
     /// through the arms above, so one physical press never toggles twice.
     fn fire_shortcut(&mut self, action: ShortcutAction) -> bool {
-        let fired = self.input.shortcut_held.insert(action);
-        if fired && log::log_enabled!(log::Level::Debug) {
-            log::debug!("shortcut fire: {action:?}");
-        }
-        fired
+        self.input.shortcut_held.insert(action)
     }
 
     /// Full-press level turning a trigger into a digital press when the
@@ -530,25 +505,26 @@ impl SessionHandle {
     ) -> Option<KeyboardShortcut> {
         let index = self.input.pads.pad_index(source);
         let slot = index.and_then(|i| self.input.slot_for_index(i))?;
-        let percent = index
-            .and_then(|i| self.input.pad_deadzone.get(i).copied())
-            .unwrap_or(DEFAULT_DEADZONE_PERCENT)
-            .clamp(0, DEADZONE_MAX_PERCENT);
+        let deadzone = index
+            .and_then(|i| self.input.pad_deadzone.get(&i).copied())
+            .unwrap_or(f32::from(DEFAULT_DEADZONE_PERCENT) / 100.0);
         // A switched-off stick reads neutral: neither its axis nor its
         // substitutes drive anything. Neutral (not skip) also releases a
         // substitute held before the switch, so nothing strands.
-        let parked =
-            match axis {
-                GamepadAxis::LeftStickX | GamepadAxis::LeftStickY => index
-                    .is_some_and(|i| self.input.pad_stick.get(i).is_some_and(|stick| !stick[0])),
-                GamepadAxis::RightStickX | GamepadAxis::RightStickY => index
-                    .is_some_and(|i| self.input.pad_stick.get(i).is_some_and(|stick| !stick[1])),
-                GamepadAxis::LeftTrigger | GamepadAxis::RightTrigger => false,
-            };
+        let stick = index
+            .and_then(|i| self.input.pad_stick.get(&i).copied())
+            .unwrap_or([true; 2]);
+        let parked = match axis {
+            GamepadAxis::LeftStickX | GamepadAxis::LeftStickY => !stick[0],
+            GamepadAxis::RightStickX | GamepadAxis::RightStickY => !stick[1],
+            GamepadAxis::LeftTrigger | GamepadAxis::RightTrigger => false,
+        };
+        // The leading clamp keeps `apply_deadzone` in `[-1, 1]` by
+        // construction, so no second clamp follows it.
         let value = if parked {
             0.0
         } else {
-            apply_deadzone(value.clamp(-1.0, 1.0), f32::from(percent) / 100.0).clamp(-1.0, 1.0)
+            apply_deadzone(value.clamp(-1.0, 1.0), deadzone)
         };
         self.input.analogs.insert((source, axis), value);
         self.sync_axis_substitute(source, axis, value, index, Some(slot));
@@ -760,7 +736,7 @@ impl SessionHandle {
                     | StandardButton::DpadLeft
                     | StandardButton::DpadRight
             )
-            && pad_index.is_some_and(|index| self.input.pad_hat.get(index) == Some(&false))
+            && pad_index.is_some_and(|index| self.input.pad_hat.get(&index) == Some(&false))
         {
             return;
         }
@@ -792,18 +768,8 @@ impl SessionHandle {
         if let Some(override_) = resolved {
             let (attachment, control) = (override_.attachment, override_.control);
             let Some(field) = self.resolve_field(attachment, control) else {
-                if pressed && log::log_enabled!(log::Level::Debug) {
-                    log::debug!(
-                        "pad override without a live field: {attachment}.{control} from {button:?}"
-                    );
-                }
                 return;
             };
-            if pressed && log::log_enabled!(log::Level::Debug) {
-                log::debug!(
-                    "pad override drives field {field}: {attachment}.{control} from {button:?}"
-                );
-            }
             self.commit_press(field, holder, override_.dpad, pressed);
             return;
         }
@@ -849,14 +815,8 @@ impl SessionHandle {
             .collect()
     }
 
-    /// Event-ful release of every held key (disabled-surface gating):
-    /// releases travel through the OR machine so gameplay never sticks,
-    /// but pad edge state (`pressed`, `shortcut_held`, analogs) is
-    /// untouched. The blunt full clear this replaces wiped the pad's hold
-    /// on every keyboard event while paused, so a still-held trigger's
-    /// next falling sample reconstructed as a fresh press and refired its
-    /// shortcut: press to pause, release to resume. Keyboard-only holds
-    /// clear here; pad holds never do.
+    /// Keyboard-only release for the disabled surface: gameplay never
+    /// sticks, pad edge state stays intact.
     pub fn release_keyboard_presses(&mut self) {
         let held: Vec<(SourceId, SourceButtonId)> = self
             .input
@@ -865,9 +825,6 @@ impl SessionHandle {
             .collect();
         if held.is_empty() {
             return;
-        }
-        if log::log_enabled!(log::Level::Debug) {
-            log::debug!("gated key event releases {} held keys", held.len());
         }
         for (_, button) in held {
             let SourceButtonId::Key(key) = button else {
@@ -902,11 +859,7 @@ impl SessionHandle {
     /// asserted. Stick-derived holds release too, and stored analogs drop
     /// (only pads ever store them; keyboards have no axis path).
     pub fn release_pad_presses(&mut self) {
-        let holders = Self::pad_holds(&self.input.pressed);
-        if log::log_enabled!(log::Level::Debug) && !holders.is_empty() {
-            log::debug!("release_pad_presses drops {} pad holds", holders.len());
-        }
-        for (source, button) in holders {
+        for (source, button) in Self::pad_holds(&self.input.pressed) {
             self.input
                 .pressed
                 .remove(&(source, SourceButtonId::Pad(button)));
@@ -941,11 +894,7 @@ impl SessionHandle {
         }
     }
 
-    #[track_caller]
     pub fn clear_input(&mut self) {
-        if log::log_enabled!(log::Level::Debug) {
-            log::debug!("clear_input (full) from {}", std::panic::Location::caller());
-        }
         self.input.pressed.clear();
         self.input.analogs.clear();
         self.input.axis_dpad.clear();
@@ -956,14 +905,8 @@ impl SessionHandle {
         }
     }
 
-    /// Level-state clear for suspended frames (pause, dialog, unload):
-    /// gameplay fields go neutral, but edge and suppression state
-    /// (`pressed`, `shortcut_held`) stays. The per-frame suspend path
-    /// must not look like a release: wiping edge state while a trigger
-    /// is still held turns its next streaming axis event into a fresh
-    /// press, flapping the shortcut every frame. Full resets (focus
-    /// loss, loads) keep `clear_input`: releases may have been missed
-    /// there, so stale holds must go.
+    /// Suspended-frame clear: gameplay fields go neutral, edge and
+    /// suppression state (`pressed`, `shortcut_held`) stays held.
     pub fn clear_fields_while_suspended(&mut self) {
         self.input.analogs.clear();
         self.input.axis_dpad.clear();
@@ -1410,9 +1353,11 @@ mod tests {
     }
 
     #[test]
-    fn held_trigger_survives_suspended_clears_without_refiring() {
+    fn held_trigger_never_refires_without_release() {
         use nerust_input_traits::{GamepadAxis, StandardButton};
         use nerust_settings_core::model::input::{ShortcutAction, ShortcutBinding};
+        // One invariant in three phases: a held trigger fires exactly
+        // once per squeeze, no matter what clears run underneath it.
         let mut session = crate::session::test_util::test_session();
         session.note_pad_connected(11, "test-pad-11");
         let pad = session.pad_source_for(11);
@@ -1430,9 +1375,8 @@ mod tests {
                 .is_some(),
             "full squeeze fires"
         );
-        // Suspended frames (pause, dialog) clear level state every tick
-        // but must not look like releases: the still-held pull streaming
-        // more axis events fires nothing further.
+        // Phase 1, suspended frames: level state clears every tick but
+        // must not look like releases; the streaming hold stays silent.
         for _ in 0..3 {
             session.clear_fields_while_suspended();
             assert!(
@@ -1442,62 +1386,19 @@ mod tests {
                 "held pull stays silent across suspended clears"
             );
         }
-        // Release then squeeze again: a genuine new press fires once.
-        assert!(
-            session
-                .handle_source_axis(pad, GamepadAxis::LeftTrigger, 0.0)
-                .is_none(),
-            "release fires nothing"
-        );
-        session.clear_fields_while_suspended();
-        assert!(
-            session
-                .handle_source_axis(pad, GamepadAxis::LeftTrigger, 0.95)
-                .is_some(),
-            "re-squeeze fires again"
-        );
-        session.clear_input();
-    }
-
-    #[test]
-    fn gated_key_events_keep_pad_trigger_edges() {
-        use nerust_input_traits::{GamepadAxis, StandardButton};
-        use nerust_settings_core::model::input::{ShortcutAction, ShortcutBinding};
-        // Press-pauses/release-resumes flap: a keyboard event arriving
-        // while paused (disabled surface) used to full-clear the input,
-        // so the still-held trigger's next falling sample reconstructed
-        // as a fresh press and refired the shortcut. Gated clears release
-        // keyboard holds only; the pad edge survives.
-        let mut session = crate::session::test_util::test_session();
-        session.note_pad_connected(11, "test-pad-11");
-        let pad = session.pad_source_for(11);
-        let mut next = session.settings_snapshot().clone();
-        next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
-            action: ShortcutAction::TogglePause,
-            key: None,
-            pads: vec![Some(StandardButton::LeftTrigger)],
-        }];
-        session.apply_settings(next).unwrap();
-        // Full pull fires once (pause on).
-        assert!(
-            session
-                .handle_source_axis(pad, GamepadAxis::LeftTrigger, 1.0)
-                .is_some(),
-            "full pull fires"
-        );
-        // An unrelated keyboard event on the disabled surface (pause)
-        // releases keyboard holds but must not re-arm the held trigger.
+        // Phase 2, gated key events: a keyboard event on the disabled
+        // surface releases keyboard holds only, so the next falling
+        // sample still reads as release-direction, never a fresh press.
         session.handle_keyboard_key(Key::Space, true);
         session.handle_keyboard_key(Key::Space, false);
         session.release_keyboard_presses();
-        // Falling but still-high sample: release-direction, not a press.
         assert!(
             session
                 .handle_source_axis(pad, GamepadAxis::LeftTrigger, 0.966)
                 .is_none(),
             "falling sample stays silent after gated key events"
         );
-        // Genuine release fires nothing and re-arms.
+        // Phase 3, genuine release then re-squeeze: fires exactly once.
         assert!(
             session
                 .handle_source_axis(pad, GamepadAxis::LeftTrigger, 0.763)
@@ -2874,15 +2775,30 @@ mod tests {
     fn live_pads_tracks_connects_and_disconnects() {
         let mut session = crate::session::test_util::test_session();
         assert!(session.live_pads().is_empty(), "no pads at boot");
+        assert_eq!(
+            session.pad_topology_revision(),
+            0,
+            "revision starts at zero"
+        );
         session.note_pad_connected(11, "pad-a");
         session.note_pad_connected(12, "pad-b");
-        session.note_pad_vendor(12, 0x054C);
+        assert_eq!(session.pad_topology_revision(), 2, "connects bump revision");
         let live = session.live_pads();
         assert_eq!(live.len(), 2, "both connects list live");
         assert_eq!(live[0].0, 0, "session order, not connect order");
         assert_eq!(live[0].1, "pad-a");
-        assert_eq!(live[1], (1, "pad-b".to_string(), Some(0x054C)));
+        assert_eq!(live[1], (1, "pad-b".to_string()));
+        assert_eq!(
+            session.pad_device_for_index(1),
+            Some(12),
+            "index resolves back to its device"
+        );
         session.note_pad_disconnected(11);
+        assert_eq!(
+            session.pad_topology_revision(),
+            3,
+            "disconnects bump revision"
+        );
         let live = session.live_pads();
         assert_eq!(live.len(), 1, "disconnect drops from the live list");
         assert_eq!(live[0].0, 1, "the survivor keeps its session index");
