@@ -47,8 +47,9 @@ pub(super) fn build_pad_sections(
     let mut out = Vec::with_capacity(width);
     for rank in 0..width {
         let live = live_for_rank(gamepads, pad_order, rank);
-        let layout =
-            nerust_input_traits::PadLayout::for_vendor(live.and_then(|info| info.vendor_id));
+        let layout = nerust_settings_core::labels::PadLayout::for_vendor(
+            live.and_then(|info| info.vendor_id),
+        );
         out.push(pad_rank_section(
             vm,
             snapshot,
@@ -71,7 +72,7 @@ fn pad_rank_section(
     i18n: I18n,
     rank: usize,
     live_name: Option<String>,
-    layout: nerust_input_traits::PadLayout,
+    layout: nerust_settings_core::labels::PadLayout,
 ) -> SectionWire {
     // Disconnected ranks keep every row except mapping captures (nothing
     // to press); their edits persist and restore on reconnect.
@@ -184,7 +185,7 @@ fn pad_system_rows(
     pad_id: &str,
     rank: usize,
     slot: usize,
-    layout: nerust_input_traits::PadLayout,
+    layout: nerust_settings_core::labels::PadLayout,
 ) -> Vec<RowWire> {
     use nerust_gui_viewmodel::settings::dto::BindingValueView;
     let view = input.view.get();

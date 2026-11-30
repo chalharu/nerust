@@ -91,7 +91,7 @@ pub(super) fn build_vm(
     resolved.shared.general.language = i18n.language();
     // Session-order button layouts for validation messages, resolved from
     // live USB vendors: conflict names match the caps on the pad itself.
-    let vendors: Vec<Option<u16>> = pad_order
+    let pad_layouts: Vec<nerust_settings_core::labels::PadLayout> = pad_order
         .iter()
         .map(|want| {
             gamepads
@@ -99,8 +99,8 @@ pub(super) fn build_vm(
                 .find(|info| super::wire::bare_member(&info.member) == *want)
                 .and_then(|info| info.vendor_id)
         })
+        .map(nerust_settings_core::labels::PadLayout::for_vendor)
         .collect();
-    let pad_layouts = nerust_input_traits::PadLayout::for_vendors(&vendors);
     SettingsViewModel::new(
         resolved,
         deps.factories.clone(),

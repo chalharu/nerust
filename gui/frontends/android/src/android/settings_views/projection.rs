@@ -771,7 +771,7 @@ fn shortcuts_section(
         let Some(rank) = rank_for_member(pad_order, &info.member) else {
             continue;
         };
-        let layout = nerust_input_traits::PadLayout::for_vendor(info.vendor_id);
+        let layout = nerust_settings_core::labels::PadLayout::for_vendor(info.vendor_id);
         rows.push(header_row(format!(
             "{} ({})",
             i18n.text(UiText::GamepadDevice),
@@ -819,7 +819,7 @@ fn shortcut_binding_text(
     snapshot: &SettingsSnapshot,
     target: &CaptureTarget,
     i18n: I18n,
-    layout: Option<nerust_input_traits::PadLayout>,
+    layout: Option<nerust_settings_core::labels::PadLayout>,
 ) -> String {
     let label = match layout {
         Some(layout) => nerust_settings_core::editor::current_pad_binding(snapshot, target)
