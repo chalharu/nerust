@@ -608,6 +608,69 @@ fn rebuild_replaces_peripherals_and_input_mapping_together() {
 }
 
 #[test]
+fn fresh_pad_claims_live_free_player_one_on_connect() {
+    use crate::session::test_util::test_session;
+
+    // The reported swap: pad A drives Player 1, disconnects, then pad B
+    // connects parked and takes Player 1 without opening the dialog.
+    let mut session = test_session();
+    session.note_pad_connected(11, "pad-a");
+    assert_eq!(slot_of(&session, 0), Some(0));
+    session.note_pad_disconnected(11);
+    session.note_pad_connected(12, "pad-b");
+    assert_eq!(slot_of(&session, 1), Some(0), "fresh pad inherits free P1");
+}
+
+#[test]
+fn second_live_pad_claims_player_two_and_third_parks() {
+    use crate::session::test_util::test_session;
+
+    let mut session = test_session();
+    session.note_pad_connected(11, "pad-a");
+    session.note_pad_connected(12, "pad-b");
+    assert_eq!(
+        slot_of(&session, 1),
+        Some(1),
+        "P1 held, second pad takes P2"
+    );
+    session.note_pad_connected(13, "pad-c");
+    assert_eq!(
+        slot_of(&session, 2),
+        None,
+        "both players held, third pad parks"
+    );
+}
+
+#[test]
+fn explicitly_slotted_newcomer_never_shifts_on_connect() {
+    use crate::session::test_util::test_session;
+
+    let mut session = test_session();
+    // Park rank 0 explicitly and pre-slot the newcomer's future row
+    // (rank 1) to Player 2: the parked row re-claims free P1 on
+    // connect, while the slotted row never shifts.
+    let mut next = (*session.settings_snapshot()).clone();
+    next.shared.input.gamepad.pad_ports[0].slot = None;
+    next.shared.input.gamepad.pad_ports[1].slot = Some(1);
+    session.apply_settings(next).expect("pre-slot applies");
+    session.note_pad_connected(11, "pad-a");
+    assert_eq!(slot_of(&session, 0), Some(0));
+    session.note_pad_connected(12, "pad-b");
+    assert_eq!(slot_of(&session, 1), Some(1));
+}
+
+fn slot_of(session: &crate::session::SessionHandle, rank: usize) -> Option<usize> {
+    session
+        .settings_snapshot()
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .get(rank)
+        .and_then(|port| port.slot)
+}
+
+#[test]
 fn motion_requested_tracks_cartridge_demand_not_handle_presence() {
     use nerust_core_traits::peripheral::accelerometer_channel;
 

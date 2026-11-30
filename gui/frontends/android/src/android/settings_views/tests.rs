@@ -2772,7 +2772,9 @@ fn over_table_pads_have_no_screens_or_links() {
 fn gamepad_radio_assigns_one_pad_per_player() {
     let (mut snapshot, _) = test_payload();
     let pads = two_pads();
-    // Defaults park Pad A on player 1 and Pad B on player 2.
+    // Defaults park Pad A on player 1; Pad B starts unassigned until a
+    // connect-time claim (or this radio) gives it a port.
+    snapshot.shared.input.gamepad.pad_ports[1].slot = Some(1);
     let first = set_with_pads(&mut snapshot, &pads, "audio.volume", 0, 42);
     assert_eq!(
         row(&first, "devices.p1.gamepad").selected,
@@ -3115,7 +3117,10 @@ fn stale_disconnect_keeps_live_pad_on_its_rank() {
     // radio value, and the override write must all use rank 1 — the
     // index the session commit path reads. Live-position indexing
     // wrote rank 0, so the remap showed in settings but never fired.
+    // Rank 1 drives player 1 here (as after a connect-time claim), so
+    // the screen carries mapping rows to remap.
     let (mut snapshot, _) = test_payload();
+    snapshot.shared.input.gamepad.pad_ports[1].slot = Some(0);
     let live = vec![GamepadInfo {
         member: "pad:live-b".to_string(),
         name: "Pad B".to_string(),
@@ -4257,8 +4262,9 @@ fn finish_rejects_conflicting_bindings() {
 
 #[test]
 fn pad_screens_scope_mapping_rows_to_the_assigned_player() {
-    // Defaults park Pad A on player 1 and Pad B on player 2.
-    let (snapshot, _) = test_payload();
+    // Pad A drives player 1 (default), Pad B player 2 (assigned).
+    let (mut snapshot, _) = test_payload();
+    snapshot.shared.input.gamepad.pad_ports[1].slot = Some(1);
     let payload = pad_payload(&snapshot, &two_pads());
     let pad1 = payload
         .sections
@@ -4382,8 +4388,10 @@ fn unassigned_pad_points_at_devices_instead_of_mapping_rows() {
 
 #[test]
 fn devices_gears_stay_within_their_player() {
-    // Defaults park Pad A on player 1 and Pad B on player 2.
-    let (snapshot, _) = test_payload();
+    // Pad A drives player 1 (default) and Pad B player 2 (assigned):
+    // gears stay on their own player's screen.
+    let (mut snapshot, _) = test_payload();
+    snapshot.shared.input.gamepad.pad_ports[1].slot = Some(1);
     let payload = pad_payload(&snapshot, &two_pads());
     let devices_p1 = payload
         .sections
@@ -4472,7 +4480,10 @@ fn pad_rows_show_cap_prints_not_positions() {
 fn pad_rows_show_vendor_caps_per_pad() {
     // Same control, three vendors: Sony symbols, Nintendo letters,
     // unknown-vendor Xbox letters. Rank order follows pad_order.
+    // Rank 1 drives player 2 by explicit assignment (defaults park it);
+    // rank 2 likewise, so both player-2 rows render.
     let (mut snapshot, _) = test_payload();
+    snapshot.shared.input.gamepad.pad_ports[1].slot = Some(1);
     snapshot.shared.input.gamepad.pad_ports[2].slot = Some(1);
     let pads = vec![
         GamepadInfo {

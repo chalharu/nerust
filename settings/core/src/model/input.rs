@@ -86,21 +86,18 @@ impl Default for PadPort {
 impl Default for GamepadSettings {
     fn default() -> Self {
         Self {
+            // Rank 0 keeps Player 1, so the first pad ever connected
+            // drives immediately. Every other row parks: connect-time
+            // auto-claim assigns the lowest live-free slot, so swapping
+            // one pad for another keeps Player 1 without opening the
+            // dialog (a presumptuous Player-2 default would pin the new
+            // pad away from a free Player 1 instead).
             pad_ports: vec![
                 PadPort {
                     slot: Some(0),
-                    deadzone_percent: DEFAULT_DEADZONE_PERCENT,
-                    dpad_enabled: true,
-                    left_stick_enabled: true,
-                    right_stick_enabled: true,
+                    ..PadPort::default()
                 },
-                PadPort {
-                    slot: Some(1),
-                    deadzone_percent: DEFAULT_DEADZONE_PERCENT,
-                    dpad_enabled: true,
-                    left_stick_enabled: true,
-                    right_stick_enabled: true,
-                },
+                PadPort::default(),
                 PadPort::default(),
                 PadPort::default(),
             ],
@@ -446,7 +443,7 @@ mod tests {
             "every pad starts at the default deadzone"
         );
         assert_eq!(gamepad.pad_ports[0].slot, Some(0));
-        assert_eq!(gamepad.pad_ports[1].slot, Some(1));
+        assert_eq!(gamepad.pad_ports[1].slot, None);
         assert_eq!(gamepad.pad_ports[2].slot, None);
         // Old saves lack the device flags: they migrate on.
         let migrated: super::PadPort =

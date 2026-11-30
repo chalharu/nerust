@@ -160,6 +160,20 @@ impl GilrsPoller {
                 if let Some(vendor) = gamepad.vendor_id() {
                     self.vendors.insert(device, vendor);
                 }
+                // GUID pins the SDL mapping entry that decoded (or
+                // failed to decode) this pad's buttons below: a Switch
+                // Pro whose version byte matches no entry arrives as
+                // Unknown and drops at the vocabulary edge.
+                log::debug!(
+                    "pad connected: device={device} name={:?} vendor={:?} uuid={}",
+                    gamepad.name(),
+                    gamepad.vendor_id(),
+                    gamepad
+                        .uuid()
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>(),
+                );
                 GamepadEvent::Connected {
                     descriptor: gamepad.name().to_owned(),
                 }
@@ -175,14 +189,26 @@ impl GilrsPoller {
                 // Axis travel below carries the same press.
                 return None;
             }
-            GilrsEventType::ButtonPressed(button, _) => GamepadEvent::Button {
-                button: map_button(button)?,
-                pressed: true,
-            },
-            GilrsEventType::ButtonReleased(button, _) => GamepadEvent::Button {
-                button: map_button(button)?,
-                pressed: false,
-            },
+            GilrsEventType::ButtonPressed(button, _) => {
+                let Some(mapped) = map_button(button) else {
+                    log::debug!("dropping unmapped pad button {button:?} on device {device}");
+                    return None;
+                };
+                GamepadEvent::Button {
+                    button: mapped,
+                    pressed: true,
+                }
+            }
+            GilrsEventType::ButtonReleased(button, _) => {
+                let Some(mapped) = map_button(button) else {
+                    log::debug!("dropping unmapped pad button {button:?} on device {device}");
+                    return None;
+                };
+                GamepadEvent::Button {
+                    button: mapped,
+                    pressed: false,
+                }
+            }
             // Uninstalled Repeat filter: the session suppresses repeats.
             GilrsEventType::ButtonRepeated(_, _) => return None,
             // Analog pulls surface trigger travel.
@@ -198,7 +224,14 @@ impl GilrsPoller {
                     value,
                 }
             }
-            GilrsEventType::ButtonChanged(_, _, _) => return None,
+            GilrsEventType::ButtonChanged(_, _, _) => {
+                log::debug!("dropping non-trigger button travel on device {device}");
+                return None;
+            }
+            GilrsEventType::AxisChanged(axis, _, _) if map_axis(axis).is_none() => {
+                log::debug!("dropping unmapped pad axis {axis:?} on device {device}");
+                return None;
+            }
             GilrsEventType::AxisChanged(axis, value, _) => GamepadEvent::Axis {
                 axis: map_axis(axis)?,
                 value,

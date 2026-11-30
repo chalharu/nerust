@@ -243,6 +243,68 @@ impl SessionHandle {
         self.input.pads.revision += 1;
         let old = SourceId::Pad(super::PadTopology::guid_for_transient(device_id));
         self.migrate_source_entries(old, SourceId::Pad(guid));
+        self.claim_free_player_slot(guid);
+    }
+
+    /// Connect-time auto-claim: a pad whose settings row parks (`None`)
+    /// takes the lowest player slot with no live holder, so swapping one
+    /// pad for another keeps Player 1 driving without opening the
+    /// dialog. Only `None` rows move: an explicitly slotted pad never
+    /// shifts, and ranks keep their binding rows. Runs through
+    /// `apply_settings`, so the claim persists and rebinds like any
+    /// dialog edit; a parked-then-reconnected pad re-claims a free slot
+    /// (re-park it if that was deliberate). Failures only warn: the
+    /// connect itself already registered above.
+    fn claim_free_player_slot(&mut self, guid: nerust_input_traits::PadGuid) {
+        let Some(&index) = self.input.pads.order_index.get(&guid) else {
+            return;
+        };
+        // Only `None` rows move: an explicitly slotted pad never shifts.
+        // A missing row counts as parked (grown below).
+        let parked = self
+            .settings
+            .snapshot
+            .shared
+            .input
+            .gamepad
+            .pad_ports
+            .get(index)
+            .is_none_or(|port| port.slot.is_none());
+        if !parked {
+            return;
+        }
+        let live_slots: std::collections::HashSet<usize> = self
+            .input
+            .pads
+            .device_ids
+            .values()
+            .filter_map(|guid| self.input.pads.order_index.get(guid).copied())
+            .filter_map(|index| {
+                self.settings
+                    .snapshot
+                    .shared
+                    .input
+                    .gamepad
+                    .pad_ports
+                    .get(index)
+                    .and_then(|port| port.slot)
+            })
+            .collect();
+        let Some(free) = [0, 1].into_iter().find(|slot| !live_slots.contains(slot)) else {
+            return;
+        };
+        let mut next = (*self.settings.snapshot).clone();
+        if next.shared.input.gamepad.pad_ports.len() <= index {
+            next.shared
+                .input
+                .gamepad
+                .pad_ports
+                .resize_with(index + 1, Default::default);
+        }
+        next.shared.input.gamepad.pad_ports[index].slot = Some(free);
+        if let Err(error) = self.apply_settings(next) {
+            log::warn!("pad auto-claim failed, pad stays parked: {error}");
+        }
     }
 
     /// Session-order descriptors for the settings vault: `descriptors[i]`

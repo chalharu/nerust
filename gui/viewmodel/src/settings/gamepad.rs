@@ -198,9 +198,10 @@ mod tests {
     #[test]
     fn set_pad_port_clears_same_port_rivals() {
         let vm = test_vm();
-        // Default fixture parks pads 0 and 1 on players 1 and 2.
+        // Rank 0 defaults to player 1; rank 1 starts unassigned.
         assert_eq!(vm.gamepads.view.get().pads[0].port, Some(0));
-        assert_eq!(vm.gamepads.view.get().pads[1].port, Some(1));
+        assert_eq!(vm.gamepads.view.get().pads[1].port, None);
+        vm.gamepads.set_pad_port(1, Some(1)).unwrap();
         // Taking player 1 with pad 1 parks pad 0: one player, one pad.
         vm.gamepads.set_pad_port(1, Some(0)).unwrap();
         let view = vm.gamepads.view.get();
