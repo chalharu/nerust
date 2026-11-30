@@ -228,7 +228,7 @@ impl PollSource for GilrsPoller {
 /// absence everywhere else until the raw-HID reader lands.
 pub(crate) fn motion_source() -> Box<dyn MotionSource> {
     #[cfg(target_os = "macos")]
-    return Box::new(macos_motion::GcMotionSource);
+    return Box::new(macos_motion::GcMotionSource::default());
     #[cfg(not(target_os = "macos"))]
     return Box::new(NullBackends);
 }
@@ -265,25 +265,29 @@ impl MotionSource for NullBackends {
     }
 }
 
-/// Motion sample math, producer-agnostic and hardware-free: total
-/// acceleration (gravity plus user, the same signal an accelerometer
-/// delivers), planar components kept, clamped to the cartridge range.
-/// Rotation passes through when the hardware exposes it.
+/// Apple (gravity, user) to cartridge-frame planar specific force:
+/// the MBC7 models a MEMS accelerometer (x right, y toward the bottom
+/// edge), while Apple's gravity points down the pull — the opposite
+/// of the MEMS rest reading. So x is user-minus-gravity and the
+/// down-frame y is gravity-minus-user: the same quantity Android
+/// publishes from its sensor. Pure so the tilt directions stay pinned
+/// without motion hardware.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn motion_sample(
-    gravity: [f64; 3],
-    user: [f64; 3],
-    rotation: Option<[f64; 3]>,
-) -> GamepadMotion {
+pub(crate) fn cartridge_accel(gravity: [f64; 3], user: [f64; 3]) -> [f64; 2] {
+    [user[0] - gravity[0], gravity[1] - user[1]]
+}
+
+/// Motion sample math, producer-agnostic and hardware-free: planar
+/// cartridge-frame specific force in, clamped to the cartridge range.
+/// Rotation passes through when the hardware exposes it. z stays zero
+/// like the Android bridge: the cartridge path reads x/y only.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn motion_sample(accel_xy: [f64; 2], rotation: Option<[f64; 3]>) -> GamepadMotion {
     GamepadMotion {
         gyro: rotation
             .map(|rate| rate.map(|axis| axis as f32))
             .unwrap_or([0.0; 3]),
-        accel: [
-            clamp_g(gravity[0] + user[0]),
-            clamp_g(gravity[1] + user[1]),
-            clamp_g(gravity[2] + user[2]),
-        ],
+        accel: [clamp_g(accel_xy[0]), clamp_g(accel_xy[1]), 0.0],
     }
 }
 
@@ -455,14 +459,38 @@ mod tests {
     }
 
     #[test]
-    fn motion_sample_sums_clamps_and_carries_gyro() {
-        // Flat pad under a rightward push: total acceleration is the sum.
-        let sample = motion_sample([0.0, 0.0, -1.0], [0.5, 0.0, 0.0], None);
-        assert_eq!(sample.accel, [0.5, 0.0, -1.0]);
+    fn cartridge_accel_matches_mbc7_tilt_directions() {
+        // Flat tray rest: gravity straight down the face normal, no
+        // user component — the planar sample reads neutral.
+        assert_eq!(
+            cartridge_accel([0.0, 0.0, -1.0], [0.0, 0.0, 0.0]),
+            [0.0, 0.0]
+        );
+        // Tilt right (right edge down): gravity gains +x, the MEMS rest
+        // reading goes the other way — Pan Docs wants lower values
+        // toward the right.
+        let tilted = cartridge_accel([0.5, 0.0, -0.866], [0.0, 0.0, 0.0]);
+        assert!(tilted[0] < 0.0 && tilted[1] == 0.0, "{tilted:?}");
+        // Tilt top edge down: gravity gains +y — Pan Docs wants higher
+        // values toward the top.
+        let pitched = cartridge_accel([0.0, 0.5, -0.866], [0.0, 0.0, 0.0]);
+        assert!(pitched[1] > 0.0 && pitched[0] == 0.0, "{pitched:?}");
+        // Level rightward jerk: the dynamic component reads with the
+        // motion, like the MEMS — no static/dynamic split.
+        let jerked = cartridge_accel([0.0, 0.0, -1.0], [0.7, 0.0, 0.0]);
+        assert!(jerked[0] > 0.0, "{jerked:?}");
+    }
+
+    #[test]
+    fn motion_sample_clamps_and_carries_gyro() {
+        // Rightward tilt past the cartridge range saturates; z stays
+        // zero like the Android bridge (the cartridge reads x/y).
+        let sample = motion_sample([-100.0, 100.0], None);
+        assert_eq!(sample.accel, [-8.0, 8.0, 0.0]);
         assert_eq!(sample.gyro, [0.0; 3], "unexposed axes stay unknown");
-        // MBC7 latches saturate: producers clamp, never the session.
-        let sample = motion_sample([100.0, -100.0, 0.0], [0.0, 0.0, 0.0], Some([1.0, 2.0, 3.0]));
-        assert_eq!(sample.accel, [8.0, -8.0, 0.0]);
+        // Rotation passes through untouched.
+        let sample = motion_sample([0.5, -0.5], Some([1.0, 2.0, 3.0]));
+        assert_eq!(sample.accel, [0.5, -0.5, 0.0]);
         assert_eq!(sample.gyro, [1.0, 2.0, 3.0]);
     }
 

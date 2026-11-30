@@ -19,3 +19,11 @@ pub(crate) fn first_controller<T>(mut pick: impl FnMut(&GCController) -> Option<
         None
     }
 }
+
+/// Snapshot controller count for diagnostics: the absent-motion warn
+/// names how many pads the framework sees, so "no pads" and "pads
+/// without motion" tell apart.
+pub(crate) fn controller_count() -> usize {
+    // SAFETY: snapshot getter only; the retained array drops at scope end.
+    unsafe { GCController::controllers().count() as usize }
+}

@@ -608,6 +608,30 @@ fn rebuild_replaces_peripherals_and_input_mapping_together() {
 }
 
 #[test]
+fn motion_requested_tracks_cartridge_demand_not_handle_presence() {
+    use nerust_core_traits::peripheral::accelerometer_channel;
+
+    let mut session = test_session();
+    assert!(!session.motion_requested(), "no peripheral handle, no poll");
+    let (handle, port) = accelerometer_channel();
+    session
+        .emu
+        .runtime
+        .as_mut()
+        .unwrap()
+        .host_peripherals
+        .accelerometer = Some(handle);
+    assert!(!session.motion_requested(), "handle alone polls nothing");
+    port.set_requested(true);
+    assert!(
+        session.motion_requested(),
+        "MBC7-style demand arms the poll"
+    );
+    port.set_requested(false);
+    assert!(!session.motion_requested(), "unload disarms the poll");
+}
+
+#[test]
 fn failed_rebuild_restores_input_peripherals_and_running_state() {
     use nerust_core_traits::peripheral::{AccelerationSample, accelerometer_channel};
     use nerust_input_traits::{AttachmentId, ControlId, DigitalControlId};

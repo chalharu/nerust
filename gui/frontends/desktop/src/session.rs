@@ -279,8 +279,9 @@ impl SessionAdapter {
                 }
             }
         }
-        // No motion cartridge bound: skip the platform IMU enumeration.
-        if self.session.has_accelerometer()
+        // Motion only while a cartridge demands it (MBC7 tilt): without
+        // a demand the per-frame controller enumeration is pure waste.
+        if self.session.motion_requested()
             && let Some(motion) = self.motion_source.poll_motion()
         {
             self.session.apply_motion(motion);

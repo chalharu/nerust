@@ -97,10 +97,16 @@ impl SessionHandle {
         }
     }
 
-    /// Whether a motion cartridge is bound: without one, polling the
-    /// platform IMU only burns a per-frame hardware enumeration.
-    pub fn has_accelerometer(&self) -> bool {
-        self.host_peripherals().accelerometer.is_some()
+    /// Whether the bound cartridge currently demands motion: the
+    /// peripheral handle exists and the core armed its accelerometer
+    /// request (MBC7 `0x22` on load). Polling the platform IMU only
+    /// while demanded keeps every other game free of a per-frame
+    /// hardware enumeration.
+    pub fn motion_requested(&self) -> bool {
+        self.host_peripherals()
+            .accelerometer
+            .as_ref()
+            .is_some_and(|handle| handle.demand().requested)
     }
 
     /// Console-requested rumble intensity for the frontend sink (0 when no
