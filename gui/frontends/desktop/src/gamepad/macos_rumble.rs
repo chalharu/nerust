@@ -1,21 +1,5 @@
-//! macOS rumble via GameController + CoreHaptics (official path, macOS 11+).
-//!
-//! Correction: an earlier revision claimed macOS had no official rumble
-//! path because objc2-game-controller gates `createEngineWithLocality:` to
-//! iOS/tvOS/visionOS. Apple's own `MacOSX.sdk` headers mark the whole
-//! `GCDeviceHaptics` interface `API_AVAILABLE(macos(11.0), ...)` — SDL and
-//! Chromium ship exactly this call on macOS — so the gate is binding
-//! conservatism, not platform truth. The single unbound call goes through
-//! `msg_send!`; everything else uses typed bindings.
-//!
-//! Shape (mirrors SDL/Chromium): one lazily-created engine on the default
-//! locality, haptics-only, no auto-shutdown. Each intensity edge stops the
-//! old player and starts a fresh infinite continuous pattern at the new
-//! level; `sync_rumble` upstream already collapses repeats, so a call here
-//! always means a new level. No stopped/reset handlers: a dropped engine
-//! heals on the next nonzero edge, and rumble moments are edges by nature.
-//! Single-sink collapse like Android: the first haptics-capable controller
-//! drives the console-global level; `device` is accepted and ignored.
+//! macOS rumble via GameController + CoreHaptics (macOS 11+): one
+//! lazy engine on the default locality, first capable pad drives global.
 
 use objc2::{AnyThread, msg_send, rc::Retained, runtime::ProtocolObject};
 use objc2_core_haptics::{

@@ -508,7 +508,6 @@ impl MainHost {
         match event {
             WindowEvent::Focused(focused) => {
                 if !focused {
-                    log::debug!("focus lost: full input clear");
                     app.clear_input();
                 }
                 app.set_pause(PauseReason::Focus, !focused);
@@ -690,13 +689,18 @@ impl MainHost {
         }
         // Hotplug while the dialog is open: push the live pad list so new
         // pads gain a block (and names/layouts refresh) without reopening.
-        // Skipped when the dialog is closed, and cheap when unchanged.
+        // Skipped when the dialog is closed; the revision check makes
+        // unchanged frames free.
         if let Some(editor) = self.settings_editor.borrow().clone() {
-            let (live, vendors) = {
+            let (revision, live, layouts) = {
                 let app = self.application.borrow();
-                (app.session().live_pads(), app.session().pad_vendors())
+                (
+                    app.session().pad_topology_revision(),
+                    app.session().live_pads(),
+                    app.session().pad_layouts(),
+                )
             };
-            editor.sync_pads(live, vendors);
+            editor.sync_pads(revision, live, layouts);
         }
         for cut in cuts {
             self.route_cut(Some(cut));
@@ -713,7 +717,6 @@ impl MainHost {
         let mut app = self.application.borrow_mut();
         let result = match cut {
             KeyboardShortcut::Session(ShortcutAction::TogglePause) => {
-                log::debug!("route_cut: TogglePause (paused={})", app.state().paused);
                 app.toggle_pause();
                 Ok(())
             }

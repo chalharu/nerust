@@ -223,7 +223,6 @@ templates:
       children:
         - type: Repeat
           id: controller_slots
-          visible: {bind: {path: show_slots, source: External}}
           items: {bind: {path: slots}}
           gap: 12
           item_template: choice_row

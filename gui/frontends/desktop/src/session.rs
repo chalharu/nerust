@@ -64,20 +64,42 @@ impl SessionAdapter {
         &mut self.session
     }
 
-    /// Session-order USB vendors aligned with `pad_descriptors`: entry
-    /// `i` is pad `i`'s vendor when its backend reported one. The settings
-    /// dialog snapshots these at open alongside the pad names and refreshes
-    /// both on hotplug.
-    pub(crate) fn pad_vendors(&self) -> Vec<Option<u16>> {
-        self.session.pad_vendors()
+    /// Live-connected pads for the settings dialog: session-order index
+    /// and descriptor per pad. Disconnects vanish, reconnects reuse
+    /// their stable index.
+    pub(crate) fn live_pads(&self) -> Vec<(usize, String)> {
+        self.session.live_pads()
     }
 
-    /// Live-connected pads for the settings dialog: session-order index,
-    /// descriptor, and USB vendor. The dialog snapshots this at open and
-    /// refreshes it on hotplug; disconnects vanish, reconnects reuse
-    /// their stable index.
-    pub(crate) fn live_pads(&self) -> Vec<(usize, String, Option<u16>)> {
-        self.session.live_pads()
+    /// Topology revision for the settings dialog poll: bumped on every
+    /// pad connect/disconnect.
+    pub(crate) fn pad_topology_revision(&self) -> u64 {
+        self.session.pad_topology_revision()
+    }
+
+    /// Button layouts aligned with [`Self::live_pads`]: the poller's USB
+    /// vendor per pad, resolved to a naming diamond. The kernel never
+    /// sees vendors; the join happens here, at the presentation edge.
+    pub(crate) fn pad_layouts(&self) -> Vec<nerust_settings_core::labels::PadLayout> {
+        use nerust_settings_core::labels::PadLayout;
+        let live = self.session.live_pads();
+        let poller_vendors = self
+            .gamepads
+            .poller_ref()
+            .map(|poller| {
+                live.iter()
+                    .map(|(index, _)| {
+                        self.session
+                            .pad_device_for_index(*index)
+                            .and_then(|device| poller.vendor_for(device))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_else(|| vec![None; live.len()]);
+        poller_vendors
+            .into_iter()
+            .map(PadLayout::for_vendor)
+            .collect()
     }
 
     pub(crate) fn ppu_live_begin(
@@ -222,13 +244,9 @@ impl SessionAdapter {
         self.session.tick_metrics().frame_counter
     }
 
-    /// One frame of peripherals, polled exactly once: pad batch, at most
-    /// one motion sample, and the console-global rumble level. When
-    /// `capture_armed` the first pressed button (or trigger squeeze) is
-    /// peeled off for the settings dialog and never reaches gameplay;
-    /// every other event in the same batch still does, so hotplug/axis
-    /// edges are never lost during capture. Returns the capture button
-    /// plus shortcut edges for the keyboard-identical tail.
+    /// One frame of peripherals: pad batch, at most one motion sample,
+    /// and the console-global rumble level. Capture peels the first
+    /// press for the settings dialog; every other edge still applies.
     pub(crate) fn poll_peripherals(
         &mut self,
         capture_armed: bool,
@@ -260,11 +278,11 @@ impl SessionAdapter {
                     cuts.push(cut);
                 }
             }
-            for (device, vendor) in poller.take_new_vendors() {
-                self.session.note_pad_vendor(device, vendor);
-            }
         }
-        if let Some(motion) = self.motion_source.poll_motion() {
+        // No motion cartridge bound: skip the platform IMU enumeration.
+        if self.session.has_accelerometer()
+            && let Some(motion) = self.motion_source.poll_motion()
+        {
             self.session.apply_motion(motion);
         }
         self.rumble_edge
@@ -391,11 +409,7 @@ impl KeyboardPort for SessionAdapter {
         let shortcut = self.session.handle_keyboard_key(key, pressed);
         if !controller_enabled {
             // Disabled-surface gating releases keyboard holds only. Pads
-            // keep their edge state: wiping it here re-armed streaming
-            // triggers as fresh presses (see `release_keyboard_presses`).
-            if log::log_enabled!(log::Level::Debug) {
-                log::debug!("key {key:?} while controller disabled: keyboard-scoped release");
-            }
+            // keep their edge state (see `release_keyboard_presses`).
             self.session.release_keyboard_presses();
         }
         shortcut

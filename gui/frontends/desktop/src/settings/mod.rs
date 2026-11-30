@@ -13,6 +13,7 @@ use nerust_gui_viewmodel::settings::{
 use nerust_settings_core::{
     editor::CaptureTarget,
     i18n::{I18n, UiText},
+    labels::PadLayout,
     model::{
         app_state::DesktopAppState, input::ensure_default_shortcuts, language::AppLanguage,
         local::HostBackendLocalSettings, shared::DesktopSharedSettings,
@@ -61,15 +62,16 @@ fn default_snapshot(factories: &[Arc<dyn CoreFactory>]) -> SettingsSnapshot {
     }
 }
 
-/// Zip the live session pad list into dialog entries. Lengths always
-/// match live (both derive from one session call); `session` is the
-/// stable settings index, never the display position.
-fn pad_entries(live: Vec<(usize, String, Option<u16>)>) -> Vec<PadEntry> {
+/// Zip the live session pad list into dialog entries, pairing each
+/// rank with its button layout. Lengths always match live (one call
+/// builds both from the same poll).
+fn pad_entries(live: Vec<(usize, String)>, layouts: Vec<PadLayout>) -> Vec<PadEntry> {
     live.into_iter()
-        .map(|(session, name, vendor)| PadEntry {
+        .zip(layouts)
+        .map(|((session, name), layout)| PadEntry {
             session,
             name,
-            vendor,
+            layout,
         })
         .collect()
 }
@@ -131,14 +133,14 @@ impl StoragePathValidator for FilesystemValidator {
 }
 
 /// One enumerated pad for the Gamepads page: the stable session-order
-/// index plus the live device name and USB vendor. Disconnects drop
+/// index, the live device name, and its button layout. Disconnects drop
 /// from the live list (their index is reused on reconnect); the dialog
 /// rebuilds its blocks from this on hotplug.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PadEntry {
     pub session: usize,
     pub name: String,
-    pub vendor: Option<u16>,
+    pub layout: PadLayout,
 }
 
 pub(crate) struct Editor {
@@ -148,11 +150,14 @@ pub(crate) struct Editor {
     /// Canonical defaults for the two reset buttons, built once from
     /// the installed factories (mirrors the Android reset source).
     defaults: SettingsSnapshot,
-    /// Live pad list (session-order names + vendors). The frame loop
-    /// pushes hotplug changes through `sync_pads`, which rebuilds the
-    /// per-pad blocks below; per-pad inner bindings follow the view
+    /// Live pad list (session-order names + button layouts). The frame
+    /// loop pushes hotplug changes through `sync_pads`, which rebuilds
+    /// the per-pad blocks below; per-pad inner bindings follow the view
     /// model live from there.
     pads: Store<Vec<PadEntry>>,
+    /// Last topology revision pushed through `sync_pads`: the per-frame
+    /// poll compares one integer instead of rebuilding pad entries.
+    pad_revision: Cell<u64>,
     /// Per-pad inner tab selections, owned here so the derived bindings
     /// in each block stay writable for the dialog lifetime. Never shrinks:
     /// ranks are stable, so index `i` always means pad `i`.
@@ -175,24 +180,24 @@ impl Editor {
         executor: Rc<dyn Executor>,
     ) -> Result<Rc<Self>, String> {
         let live = adapter.live_pads();
-        let pad_vendors = adapter.pad_vendors();
-        let pad_layouts = nerust_input_traits::PadLayout::for_vendors(&pad_vendors);
+        let pad_layouts = adapter.pad_layouts();
         let vm = SettingsViewModel::new(
             snapshot.clone(),
             adapter.factories().to_vec(),
             adapter.supported_sample_rates(),
             Rc::new(FilesystemValidator),
             crate::terminal_language(),
-            pad_layouts,
+            pad_layouts.clone(),
         )
         .map_err(|error| error.to_string())?;
         let defaults = default_snapshot(adapter.factories());
-        let pads = Store::new(pad_entries(live), executor.clone());
+        let pads = Store::new(pad_entries(live, pad_layouts), executor.clone());
         Ok(Rc::new(Self {
             vm,
             baseline: Rc::new(RefCell::new(snapshot)),
             defaults,
             pads,
+            pad_revision: Cell::new(adapter.pad_topology_revision()),
             pad_system_selections: RefCell::new(Vec::new()),
             closed: Rc::new(Cell::new(false)),
             status: Store::new(String::new(), executor.clone()),
@@ -280,21 +285,22 @@ impl Editor {
     /// Push the live session pad list into the dialog. Returns true when
     /// the list changed (blocks rebuild through the pads binding, and a
     /// dangling outer tab selection falls back to the first live pad).
-    /// Called once per frame while the dialog is open; cheap when closed
-    /// over (the caller skips it) and when nothing changed. Layouts ride
-    /// the session-order vendor list, not the live list, so validation
-    /// caps stay indexed by session pad.
+    /// Called once per frame while the dialog is open; the revision check
+    /// makes unchanged frames free (no string clones). Layouts ride the
+    /// session-order pad list, so validation caps stay indexed by
+    /// session pad.
     pub(crate) fn sync_pads(
         &self,
-        live: Vec<(usize, String, Option<u16>)>,
-        vendors: Vec<Option<u16>>,
+        revision: u64,
+        live: Vec<(usize, String)>,
+        layouts: Vec<PadLayout>,
     ) -> bool {
-        let live = pad_entries(live);
-        if self.pads.with(|pads| *pads == live) {
+        if revision == self.pad_revision.get() {
             return false;
         }
-        self.vm
-            .set_pad_layouts(nerust_input_traits::PadLayout::for_vendors(&vendors));
+        self.pad_revision.set(revision);
+        let live = pad_entries(live, layouts.clone());
+        self.vm.set_pad_layouts(layouts);
         {
             let max = live.iter().map(|entry| entry.session).max();
             let mut selections = self.pad_system_selections.borrow_mut();

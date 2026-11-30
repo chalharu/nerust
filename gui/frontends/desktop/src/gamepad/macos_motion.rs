@@ -1,22 +1,5 @@
-//! macOS motion via the GameController framework (`GCMotion`).
-//!
-//! gilrs exposes no IMU on any OS, but Apple controllers with motion
-//! sensors (DualShock/DualSense class) publish gravity, user acceleration,
-//! and rotation rate through `GCController.motion`. This polls that profile
-//! once per frame and converts it to the shared cartridge sample.
-//!
-//! Scope notes:
-//! - Getters only: no value-changed handlers are registered, so there is no
-//!   runloop dependency; the frame loop calls this synchronously.
-//! - Sensors that need it are activated on first sight
-//!   (`sensorsRequireManualActivation`); activation persists on the
-//!   controller, so later polls only read.
-//! - Mapping mirrors the Android sensor: total acceleration (gravity plus
-//!   user, the same signal `TYPE_ACCELEROMETER` delivers), planar x/y kept,
-//!   clamped to the shared cartridge range. In-process transport needs no
-//!   0.01g quantization; the session keeps latest-wins.
-//!
-//! Rumble lives next door in `macos_rumble` (same framework, haptics side).
+//! macOS motion via the GameController framework (`GCMotion`): getters
+//! only, polled once per frame, converted to the cartridge sample.
 
 use nerust_input_traits::{GamepadMotion, MotionSource};
 use objc2_game_controller::GCMotion;

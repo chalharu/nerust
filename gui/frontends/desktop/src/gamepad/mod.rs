@@ -1,35 +1,5 @@
-//! Desktop gilrs reader: HID polls in, shared pad events out.
-//!
-//! Cross-platform by construction: gilrs abstracts evdev (Linux), WGI
-//! (Windows), and IOHID (macOS) behind one event vocabulary, so this layer
-//! carries no `target_os` gates. The only platform-specific remainder is
-//! the Switch hidraw reader (Linux-only, P2''), which stays separate.
-//!
-//! Linux link note: building needs the libudev system package
-//! (`libudev-dev`); runtime device access (`/dev/input/event*`) is a P2''
-//! packaging follow-up alongside the hidraw reader. Default gilrs features
-//! stay on: disabling them trips a gilrs-core unconditional
-//! `compile_error!`, and WGI is exactly what Windows uses.
-//!
-//! Input-plus-peripherals phase: pads ride gilrs everywhere; macOS motion
-//! rides the GameController profile and macOS rumble rides GameController
-//! haptics (both official, macOS 11+). Linux/Windows output drivers and
-//! the raw-HID Switch IMU reader plug into the same seams later; the
-//! session read side (`rumble_intensity`) and the motion entry
-//! (`apply_motion`) already exist for them.
-//!
-//! Conventions (review-pinned):
-//! - Matches over gilrs `Button`/`Axis` are exhaustive with no wildcard arm,
-//!   so a gilrs upgrade that adds a variant fails the build loudly instead
-//!   of silently parking the new input. `EventType` is `#[non_exhaustive]`,
-//!   so its match ends with an explicit drop arm: new event kinds park as
-//!   ignored until deliberately handled.
-//! - The session owns deadzone, trigger edge, stick substitution, and repeat
-//!   suppression. gilrs runs with its stock filters (conditional dpad
-//!   synthesis plus jitter pre-clean); this layer never re-normalizes.
-//! - Dpad axes are dropped on purpose: dpad state arrives as buttons
-//!   (natively, or via gilrs' conditional axis synthesis), and driving both
-//!   would double-feed the session.
+//! Desktop gilrs reader: HID polls in, shared pad events out. Matches
+//! stay exhaustive so gilrs upgrades break loudly; never re-normalize.
 
 use gilrs::{
     Axis as GilrsAxis, Button as GilrsButton, EventType as GilrsEventType, GamepadId, Gilrs,
@@ -50,20 +20,15 @@ mod macos_motion;
 #[cfg(target_os = "macos")]
 mod macos_rumble;
 
-/// Analog trigger pulls surface only as axis travel; the digital
-/// press/release edges some backends also emit never reach the session.
-/// The session owns the single hysteresis edge: letting both through
-/// would share one pressed set between two thresholds, flapping
-/// shortcuts like a chattering switch.
+/// Analog trigger pulls surface only as axis travel: digital trigger
+/// edges never reach the session, which owns the single hysteresis edge.
 fn is_analog_trigger(button: GilrsButton) -> bool {
     matches!(
         button,
         GilrsButton::LeftTrigger2 | GilrsButton::RightTrigger2
     )
 }
-/// gilrs button to shared position button. `C`/`Z` are pre-standard extras
-/// with no shared counterpart and `Unknown` stays silent instead of
-/// guessing; both ride nowhere.
+/// gilrs button to shared position button (`C`/`Z`/`Unknown` ride nowhere).
 pub(crate) fn map_button(button: GilrsButton) -> Option<StandardButton> {
     match button {
         GilrsButton::South => Some(StandardButton::South),
@@ -125,23 +90,16 @@ pub(crate) fn trigger_capture_button(axis: GamepadAxis, value: f32) -> Option<St
     }
 }
 
-/// Frame-polled gilrs source. The UI frame loop owns the single instance
-/// and drains it once per tick (thread-free). The dedicated reader thread
-/// arrives with a future Linux reader that needs background polling while
-/// suspended.
+/// Frame-polled gilrs source: the UI frame loop drains it once per
+/// tick, thread-free.
 pub(crate) struct GilrsPoller {
     gilrs: Gilrs,
-    /// USB vendor per frontend device id, recorded on connect for the
-    /// session's label-layout lookup.
+    /// USB vendor per frontend device id, recorded on connect. Display
+    /// only: the settings dialog resolves button layouts from these.
     vendors: std::collections::HashMap<i32, u16>,
-    /// Connect edges since the last session sync. Drained once per tick,
-    /// so the per-frame sync never allocates when nothing connected.
-    pending: Vec<(i32, u16)>,
 }
 
 /// Gilrs attachment slot: probe once, then stay live or stay parked.
-/// Retrying a failed backend init every frame would spam failing syscalls
-/// and one log line per tick on machines with no readable pad.
 pub(crate) enum GilrsSlot {
     Unprobed,
     Live(Box<GilrsPoller>),
@@ -161,17 +119,25 @@ impl GilrsSlot {
             Self::Unprobed | Self::Dead => None,
         }
     }
+
+    /// Read-only poller without probing: vendor lookup never initializes
+    /// the backend on its own.
+    pub(crate) fn poller_ref(&self) -> Option<&GilrsPoller> {
+        match self {
+            Self::Live(poller) => Some(poller),
+            Self::Unprobed | Self::Dead => None,
+        }
+    }
 }
 
 impl GilrsPoller {
-    /// `None` parks the backend as absent: every later poll stays empty
-    /// instead of retrying noisily. Connect a pad and restart to pick it up.
+    /// `None` parks the backend as absent: connect a pad and restart
+    /// to pick it up.
     pub(crate) fn new() -> Option<Self> {
         match Gilrs::new() {
             Ok(gilrs) => Some(Self {
                 gilrs,
                 vendors: std::collections::HashMap::new(),
-                pending: Vec::new(),
             }),
             Err(error) => {
                 log::warn!("gilrs unavailable, gamepads parked as absent: {error:?}");
@@ -180,9 +146,10 @@ impl GilrsPoller {
         }
     }
 
-    /// Connect edges since the last tick, drained by the session sync.
-    pub(crate) fn take_new_vendors(&mut self) -> Vec<(i32, u16)> {
-        std::mem::take(&mut self.pending)
+    /// USB vendor for one frontend device id, if its connect reported
+    /// one. Display only: the settings dialog resolves button layouts.
+    pub(crate) fn vendor_for(&self, device: i32) -> Option<u16> {
+        self.vendors.get(&device).copied()
     }
 
     fn convert(&mut self, id: GamepadId, event: GilrsEventType) -> Option<DeviceEvent> {
@@ -192,7 +159,6 @@ impl GilrsPoller {
                 let gamepad = self.gilrs.gamepad(id);
                 if let Some(vendor) = gamepad.vendor_id() {
                     self.vendors.insert(device, vendor);
-                    self.pending.push((device, vendor));
                 }
                 GamepadEvent::Connected {
                     descriptor: gamepad.name().to_owned(),
@@ -206,8 +172,7 @@ impl GilrsPoller {
             | GilrsEventType::ButtonReleased(button, _)
                 if is_analog_trigger(button) =>
             {
-                // Dropped on purpose (see `is_analog_trigger`): the pull
-                // below carries the same press as axis travel.
+                // Axis travel below carries the same press.
                 return None;
             }
             GilrsEventType::ButtonPressed(button, _) => GamepadEvent::Button {
@@ -218,12 +183,9 @@ impl GilrsPoller {
                 button: map_button(button)?,
                 pressed: false,
             },
-            // Only emitted with the Repeat filter, which stays uninstalled:
-            // the session owns repeat suppression, so a repeated edge must
-            // never reach it.
+            // Uninstalled Repeat filter: the session suppresses repeats.
             GilrsEventType::ButtonRepeated(_, _) => return None,
-            // Analog pulls surface trigger travel; digital shoulders are
-            // already covered by the press/release edges above.
+            // Analog pulls surface trigger travel.
             GilrsEventType::ButtonChanged(GilrsButton::LeftTrigger2, value, _) => {
                 GamepadEvent::Axis {
                     axis: GamepadAxis::LeftTrigger,
@@ -242,9 +204,8 @@ impl GilrsPoller {
                 value,
             },
             GilrsEventType::Dropped | GilrsEventType::ForceFeedbackEffectCompleted => return None,
-            // `EventType` is non_exhaustive: future kinds park here until
-            // deliberately handled. Button/Axis matches above stay
-            // wildcard-free so input additions still break loudly.
+            // Non-exhaustive upstream: new kinds park here; matches above
+            // stay wildcard-free so additions break loudly.
             _ => return None,
         };
         Some(DeviceEvent { device, event })
@@ -269,31 +230,25 @@ pub(crate) fn motion_source() -> Box<dyn MotionSource> {
     #[cfg(target_os = "macos")]
     return Box::new(macos_motion::GcMotionSource);
     #[cfg(not(target_os = "macos"))]
-    return Box::new(NullMotionSource);
+    return Box::new(NullBackends);
 }
 
-/// Platform rumble sink: GameController haptics on macOS (official
-/// CoreHaptics path, macOS 11+); honest absence everywhere else until
-/// per-device HID output drivers land.
+/// Platform rumble sink: GameController haptics on macOS; honest
+/// absence everywhere else until per-device HID output drivers land.
 pub(crate) fn rumble_sink() -> Box<dyn RumbleSink> {
     #[cfg(target_os = "macos")]
     return Box::new(macos_rumble::GcRumbleSink::default());
     #[cfg(not(target_os = "macos"))]
-    return Box::new(NullRumbleSink);
+    return Box::new(NullBackends);
 }
 
-/// Null rumble sink: honest absence. Used where no output driver exists
-/// yet (Linux/Windows await per-device HID output drivers). macOS drives
-/// the real thing through GameController haptics; this seam stays for the
-/// platforms still waiting, and `capability` tells settings UI the truth
-/// in the meantime. macOS-only exclusion: the real sink makes this dead
-/// code there, and dead platform code rots.
+/// Honest absence for platforms still waiting on drivers.
 #[cfg(not(target_os = "macos"))]
 #[derive(Debug, Default)]
-pub(crate) struct NullRumbleSink;
+pub(crate) struct NullBackends;
 
 #[cfg(not(target_os = "macos"))]
-impl RumbleSink for NullRumbleSink {
+impl RumbleSink for NullBackends {
     fn set_rumble(&mut self, _device: i32, _low: f32, _high: f32) {}
     fn capability(&self, _device: i32) -> Capability {
         Capability {
@@ -303,16 +258,8 @@ impl RumbleSink for NullRumbleSink {
     }
 }
 
-/// Null motion source: used where no IMU producer exists. gilrs exposes
-/// no IMU on any OS; macOS overrides this constructor with the
-/// GameController motion profile, and the raw-HID Switch reader (P2'')
-/// will do the same on Linux. Same macOS-only exclusion as above.
 #[cfg(not(target_os = "macos"))]
-#[derive(Debug, Default)]
-pub(crate) struct NullMotionSource;
-
-#[cfg(not(target_os = "macos"))]
-impl MotionSource for NullMotionSource {
+impl MotionSource for NullBackends {
     fn poll_motion(&mut self) -> Option<GamepadMotion> {
         None
     }
@@ -411,59 +358,11 @@ mod tests {
     }
 
     #[test]
-    fn analog_trigger_pulls_skip_digital_edges() {
-        // Only the two analog pulls drop their digital edges; every other
-        // button keeps press/release delivery.
+    fn gilrs_vocabulary_maps_cleanly() {
+        // Exhaustive by construction (no wildcards); this pins each
+        // variant's target plus the analog-trigger drop rule.
         use GilrsButton as B;
-        for button in [
-            B::South,
-            B::East,
-            B::West,
-            B::North,
-            B::Select,
-            B::Mode,
-            B::Start,
-            B::LeftThumb,
-            B::RightThumb,
-            B::LeftTrigger,
-            B::RightTrigger,
-            B::DPadUp,
-            B::DPadDown,
-            B::DPadLeft,
-            B::DPadRight,
-            B::C,
-            B::Z,
-            B::Unknown,
-        ] {
-            assert!(!is_analog_trigger(button), "{button:?} keeps digital edges");
-        }
-        assert!(is_analog_trigger(B::LeftTrigger2));
-        assert!(is_analog_trigger(B::RightTrigger2));
-    }
-
-    #[test]
-    fn trigger_capture_peels_squeezes_not_resting_axes() {
-        use GamepadAxis as A;
-        use StandardButton as S;
-        assert_eq!(
-            trigger_capture_button(A::LeftTrigger, 0.8),
-            Some(S::LeftTrigger)
-        );
-        assert_eq!(
-            trigger_capture_button(A::RightTrigger, 0.5),
-            Some(S::RightTrigger)
-        );
-        assert_eq!(trigger_capture_button(A::LeftTrigger, 0.4), None);
-        assert_eq!(trigger_capture_button(A::LeftStickX, 1.0), None);
-        assert_eq!(trigger_capture_button(A::RightStickY, -1.0), None);
-    }
-
-    #[test]
-    fn button_map_covers_every_variant() {
-        // Exhaustive by construction (no wildcard in map_button); this pins
-        // the intended target of each variant instead of just its presence.
-        use GilrsButton as B;
-        let mapped = [
+        let buttons = [
             (B::South, Some(StandardButton::South)),
             (B::East, Some(StandardButton::East)),
             (B::West, Some(StandardButton::West)),
@@ -485,15 +384,16 @@ mod tests {
             (B::Z, None),
             (B::Unknown, None),
         ];
-        for (button, expected) in mapped {
+        for (button, expected) in buttons {
             assert_eq!(map_button(button), expected, "{button:?}");
+            assert_eq!(
+                is_analog_trigger(button),
+                matches!(button, B::LeftTrigger2 | B::RightTrigger2),
+                "{button:?} drops digital edges only for analog pulls"
+            );
         }
-    }
-
-    #[test]
-    fn axis_map_covers_every_variant() {
         use GilrsAxis as A;
-        let mapped = [
+        let axes = [
             (A::LeftStickX, Some(GamepadAxis::LeftStickX)),
             (A::LeftStickY, Some(GamepadAxis::LeftStickY)),
             (A::RightStickX, Some(GamepadAxis::RightStickX)),
@@ -504,9 +404,26 @@ mod tests {
             (A::DPadY, None),
             (A::Unknown, None),
         ];
-        for (axis, expected) in mapped {
+        for (axis, expected) in axes {
             assert_eq!(map_axis(axis), expected, "{axis:?}");
         }
+    }
+
+    #[test]
+    fn trigger_capture_peels_squeezes_not_resting_axes() {
+        use GamepadAxis as A;
+        use StandardButton as S;
+        assert_eq!(
+            trigger_capture_button(A::LeftTrigger, 0.8),
+            Some(S::LeftTrigger)
+        );
+        assert_eq!(
+            trigger_capture_button(A::RightTrigger, 0.5),
+            Some(S::RightTrigger)
+        );
+        assert_eq!(trigger_capture_button(A::LeftTrigger, 0.4), None);
+        assert_eq!(trigger_capture_button(A::LeftStickX, 1.0), None);
+        assert_eq!(trigger_capture_button(A::RightStickY, -1.0), None);
     }
 
     #[test]
@@ -530,12 +447,11 @@ mod tests {
     #[test]
     #[cfg(not(target_os = "macos"))]
     fn null_backends_report_absence_honestly() {
-        let mut sink = NullRumbleSink;
-        sink.set_rumble(0, 1.0, 1.0);
-        assert!(!sink.capability(0).rumble);
-        assert!(!sink.capability(0).motion);
-        let mut motion = NullMotionSource;
-        assert_eq!(motion.poll_motion(), None);
+        let mut both = NullBackends;
+        both.set_rumble(0, 1.0, 1.0);
+        assert!(!both.capability(0).rumble);
+        assert!(!both.capability(0).motion);
+        assert_eq!(both.poll_motion(), None);
     }
 
     #[test]
