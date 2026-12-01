@@ -68,8 +68,8 @@ impl SessionHandle {
         event: GamepadEvent,
     ) -> Option<KeyboardShortcut> {
         match event {
-            GamepadEvent::Connected { descriptor } => {
-                self.note_pad_connected(device_id, &descriptor);
+            GamepadEvent::Connected { descriptor, name } => {
+                self.note_pad_connected(device_id, &descriptor, name.as_deref());
                 None
             }
             GamepadEvent::Disconnected => {
@@ -232,13 +232,17 @@ impl SessionHandle {
     /// into the descriptor entry in place; holders keyed by it migrate to
     /// the descriptor source so pre-connect holds keep driving instead of
     /// stranding on a dead key.
-    pub fn note_pad_connected(&mut self, device_id: i32, descriptor: &str) {
+    pub fn note_pad_connected(&mut self, device_id: i32, descriptor: &str, name: Option<&str>) {
         if descriptor.is_empty() || device_id < 0 {
             // Fail loud: the Kotlin edge already warns on null descriptors,
             // so reaching here means a hostile or drifting producer.
             log::warn!("ignoring pad connect with empty descriptor or negative id {device_id}");
             return;
         }
+        // Keys arrive final from the producer: UUID-hex (or legacy name)
+        // with a per-unit suffix on collisions, minted where the live set
+        // is visible. Equal keys merge here (id reuse/aliasing); distinct
+        // keys never alias, so identical units keep independent rows.
         let guid = super::PadTopology::guid_for_descriptor(descriptor);
         self.input.pads.device_ids.insert(device_id, guid);
         self.input.pads.register_guid(guid);
@@ -246,7 +250,7 @@ impl SessionHandle {
         self.input.pads.revision += 1;
         let old = SourceId::Pad(super::PadTopology::guid_for_transient(device_id));
         self.migrate_source_entries(old, SourceId::Pad(guid));
-        self.settle_device_slot(descriptor, guid);
+        self.settle_device_slot(descriptor, guid, name);
     }
 
     /// Settle a connected device: player slot plus the out-of-box
@@ -258,7 +262,7 @@ impl SessionHandle {
     /// rows stay explicit afterwards. One settings write; failures warn.
     /// (macOS: `macos_gesture` asks the OS to hand Home to the app, so
     /// the seeded Guide is reachable where the system respects it.)
-    fn settle_device_slot(&mut self, descriptor: &str, guid: PadGuid) {
+    fn settle_device_slot(&mut self, descriptor: &str, guid: PadGuid, name: Option<&str>) {
         let live_slots: Vec<usize> = self
             .input
             .pads
@@ -316,7 +320,22 @@ impl SessionHandle {
                     .insert(descriptor.to_string(), StandardButton::Guide);
             })
             .is_some();
-        if !slot_changed && !pause_seeded {
+        // Display name for the row (UUID-hex keys are unreadable).
+        // Written on every connect so renames follow the pad; empty
+        // producers leave the stored name alone.
+        let name_changed = match (
+            name.map(str::trim).filter(|name| !name.is_empty()),
+            gamepad.pad_names.get(descriptor),
+        ) {
+            (Some(name), stored) if stored.is_none_or(|known| known != name) => {
+                gamepad
+                    .pad_names
+                    .insert(descriptor.to_string(), name.to_string());
+                true
+            }
+            _ => false,
+        };
+        if !slot_changed && !pause_seeded && !name_changed {
             return;
         }
         if let Err(error) = self.apply_settings(next) {
@@ -1362,7 +1381,7 @@ mod tests {
         use nerust_input_traits::{SourceButtonId, StandardButton};
         use nerust_settings_core::model::input::{ShortcutAction, ShortcutBinding};
         let mut session = crate::session::test_util::test_session();
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         // Unbound pad buttons drive gameplay (None), never a shortcut.
         assert!(
@@ -1394,8 +1413,8 @@ mod tests {
         use nerust_input_traits::{SourceButtonId, StandardButton};
         use nerust_settings_core::model::input::{ShortcutAction, ShortcutBinding};
         let mut session = crate::session::test_util::test_session();
-        session.note_pad_connected(11, "test-pad-11");
-        session.note_pad_connected(12, "test-pad-12");
+        session.note_pad_connected(11, "test-pad-11", None);
+        session.note_pad_connected(12, "test-pad-12", None);
         let pad0 = session.pad_source_for(11);
         let pad1 = session.pad_source_for(12);
         // Same action, independent buttons: South on pad 0, Guide on pad 1.
@@ -1440,7 +1459,7 @@ mod tests {
         use nerust_input_traits::{SourceButtonId, StandardButton};
         use nerust_settings_core::model::input::{ShortcutAction, ShortcutBinding};
         let mut session = crate::session::test_util::test_session();
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         let mut next = session.settings_snapshot().clone();
         next.shared
@@ -1475,7 +1494,7 @@ mod tests {
         // One invariant in three phases: a held trigger fires exactly
         // once per squeeze, no matter what clears run underneath it.
         let mut session = crate::session::test_util::test_session();
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         let mut next = session.settings_snapshot().clone();
         next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
@@ -1552,7 +1571,7 @@ mod tests {
             )]),
         }];
         session.apply_settings(next).unwrap();
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         assert!(
             session.handle_keyboard_key(Key::Space, true).is_some(),
@@ -1592,7 +1611,7 @@ mod tests {
             )]),
         }];
         session.apply_settings(next).unwrap();
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         assert!(
             session
@@ -1816,7 +1835,7 @@ mod tests {
             field_map,
             host_peripherals,
         });
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         session.handle_source_button(pad, SourceButtonId::Pad(StandardButton::South), true);
         assert_eq!(
@@ -1901,6 +1920,7 @@ mod tests {
                 device: 11,
                 event: GamepadEvent::Connected {
                     descriptor: "test-pad-11".to_string(),
+                    name: None,
                 },
             },
             DeviceEvent {
@@ -2023,9 +2043,9 @@ mod tests {
             PadBinding, PersistedControlId, SystemInputSettings,
         };
         let mut session = crate::session::test_util::test_session();
-        session.note_pad_connected(11, "pad-a");
+        session.note_pad_connected(11, "pad-a", None);
         session.note_pad_disconnected(11);
-        session.note_pad_connected(12, "pad-b");
+        session.note_pad_connected(12, "pad-b", None);
         let pad = session.pad_source_for(12);
         let mut next = session.settings_snapshot().clone();
         let system = session.active_system_id_box().expect("test system active");
@@ -2104,7 +2124,7 @@ mod tests {
         assert!(session.input.press_state.asserted_fields().is_empty());
         assert!(session.pad_descriptors().is_empty());
         // The real pad connects after the stray: UI pad 0, setting rank 0.
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         assert_eq!(session.pad_descriptors(), vec!["test-pad-11".to_string()]);
         // A/B swap stored at UI pad 0 (the vault index).
@@ -2173,8 +2193,8 @@ mod tests {
     fn axis_deadzone_reads_per_pad_rows() {
         use nerust_input_traits::GamepadAxis;
         let mut session = crate::session::test_util::test_session();
-        session.note_pad_connected(11, "test-pad-11");
-        session.note_pad_connected(12, "test-pad-12");
+        session.note_pad_connected(11, "test-pad-11", None);
+        session.note_pad_connected(12, "test-pad-12", None);
         let pad0 = session.pad_source_for(11);
         let pad1 = session.pad_source_for(12);
         let mut next = session.settings_snapshot().clone();
@@ -2210,7 +2230,7 @@ mod tests {
             AttachmentId::new("test.topology.slot"),
             Some(Rc::new(MockTopologyProfile)),
         )]);
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         session.handle_source_axis(pad, GamepadAxis::LeftStickX, 0.5);
         let stored = session
@@ -2318,7 +2338,7 @@ mod tests {
             field_map,
             host_peripherals,
         });
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         // Left trigger past the press band drives the override field.
         let fired = session.handle_source_axis(pad, GamepadAxis::LeftTrigger, 1.0);
@@ -2364,7 +2384,7 @@ mod tests {
             .or_default()
             .deadzone_percent = 0;
         session.apply_settings(next).unwrap();
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         let held = |session: &SessionHandle, axis: GamepadAxis| {
             session
@@ -2440,7 +2460,7 @@ mod tests {
             session.primary_pad_source().is_none(),
             "no pads seen yet: the caller must drop the keys"
         );
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         assert_eq!(session.primary_pad_source(), Some(pad));
         session.clear_input();
@@ -2502,7 +2522,7 @@ mod tests {
         );
         // The connect collapses in place: holders migrate to the
         // descriptor source instead of stranding on the dead key.
-        session.note_pad_connected(7, "pad-desc-A");
+        session.note_pad_connected(7, "pad-desc-A", None);
         let descriptor = session.pad_source_for(7);
         assert_ne!(transient, descriptor);
         assert!(
@@ -2544,8 +2564,8 @@ mod tests {
         let transient = session.pad_source_for(7);
         // The connect collapses it: the same pad on a reused id resolves
         // to one descriptor source, with no placeholder left behind.
-        session.note_pad_connected(7, "pad-desc-A");
-        session.note_pad_connected(9, "pad-desc-A");
+        session.note_pad_connected(7, "pad-desc-A", None);
+        session.note_pad_connected(9, "pad-desc-A", None);
         assert_eq!(session.pad_source_for(9), session.pad_source_for(7));
         assert_ne!(transient, session.pad_source_for(7));
         assert!(
@@ -2561,14 +2581,14 @@ mod tests {
     #[test]
     fn descriptor_identity_survives_id_reuse_and_reconnects() {
         let mut session = crate::session::test_util::test_session();
-        session.note_pad_connected(5, "pad-desc-A");
+        session.note_pad_connected(5, "pad-desc-A", None);
         let first = session.pad_source_for(5);
         session.note_pad_disconnected(5);
         // Same descriptor on a reused id resolves to the same pad.
-        session.note_pad_connected(9, "pad-desc-A");
+        session.note_pad_connected(9, "pad-desc-A", None);
         assert_eq!(session.pad_source_for(9), first);
         // A different descriptor is a different pad.
-        session.note_pad_connected(9, "pad-desc-B");
+        session.note_pad_connected(9, "pad-desc-B", None);
         assert_ne!(session.pad_source_for(9), first);
         // Unknown ids park on transient keys, never on a real pad.
         let transient = session.pad_source_for(77);
@@ -2582,8 +2602,8 @@ mod tests {
         // Pre-connect input reserves nothing: connects name slots in
         // connect order, so the vault display cannot skew.
         let _ = session.pad_source_for(7);
-        session.note_pad_connected(9, "pad-desc-B");
-        session.note_pad_connected(7, "pad-desc-A");
+        session.note_pad_connected(9, "pad-desc-B", None);
+        session.note_pad_connected(7, "pad-desc-A", None);
         assert_eq!(session.pad_descriptors(), &["pad-desc-B", "pad-desc-A"]);
         assert_eq!(
             session.input.pads.order.len(),
@@ -2592,8 +2612,74 @@ mod tests {
         );
         // Reconnect reuses the slot; the mirror never moves it.
         session.note_pad_disconnected(7);
-        session.note_pad_connected(11, "pad-desc-A");
+        session.note_pad_connected(11, "pad-desc-A", None);
         assert_eq!(session.pad_descriptors(), &["pad-desc-B", "pad-desc-A"]);
+        session.clear_input();
+    }
+
+    #[test]
+    fn suffixed_keys_keep_independent_rows() {
+        // Keys arrive final from the producer (UUID-hex with per-unit
+        // suffixes); the session never re-splits them. Two identical
+        // units arrive as distinct keys and keep independent slots.
+        let mut session = crate::session::test_util::test_session();
+        session.note_pad_connected(7, "0300deadbeef", Some("Same Pad"));
+        session.note_pad_connected(8, "0300deadbeef#1", Some("Same Pad"));
+        assert_ne!(session.pad_source_for(7), session.pad_source_for(8));
+        let gamepad = &session.settings_snapshot().shared.input.gamepad;
+        assert_eq!(
+            gamepad.pad_ports["0300deadbeef"].slot,
+            Some(0),
+            "first unit claims Player 1"
+        );
+        assert_eq!(
+            gamepad.pad_ports["0300deadbeef#1"].slot,
+            Some(1),
+            "suffixed sibling takes the next free slot instead of parking"
+        );
+        assert_eq!(
+            gamepad.pad_names.get("0300deadbeef#1").map(String::as_str),
+            Some("Same Pad")
+        );
+        session.clear_input();
+    }
+
+    #[test]
+    fn suffixed_reconnect_resolves_to_its_own_row() {
+        let mut session = crate::session::test_util::test_session();
+        session.note_pad_connected(7, "0300deadbeef", Some("Same Pad"));
+        let first = session.pad_source_for(7);
+        session.note_pad_connected(8, "0300deadbeef#1", Some("Same Pad"));
+        // Disconnecting the bare unit frees its key; a reconnect with the
+        // bare key resolves to the original row, never the sibling's.
+        session.note_pad_disconnected(7);
+        session.note_pad_connected(9, "0300deadbeef", Some("Same Pad"));
+        assert_eq!(session.pad_source_for(9), first);
+        assert_eq!(
+            session.pad_descriptors(),
+            &["0300deadbeef", "0300deadbeef#1"]
+        );
+        session.clear_input();
+    }
+
+    #[test]
+    fn reconnect_updates_stored_display_name() {
+        let mut session = crate::session::test_util::test_session();
+        session.note_pad_connected(7, "0300deadbeef", Some("Old Name"));
+        session.note_pad_disconnected(7);
+        session.note_pad_connected(9, "0300deadbeef", Some("New Name"));
+        assert_eq!(
+            session
+                .settings_snapshot()
+                .shared
+                .input
+                .gamepad
+                .pad_names
+                .get("0300deadbeef")
+                .map(String::as_str),
+            Some("New Name"),
+            "renames follow the pad"
+        );
         session.clear_input();
     }
 
@@ -2615,7 +2701,7 @@ mod tests {
     fn disconnect_releases_winit_holds() {
         use nerust_input_traits::{SourceButtonId, StandardButton};
         let mut session = crate::session::test_util::test_session();
-        session.note_pad_connected(5, "pad-disconnect-test");
+        session.note_pad_connected(5, "pad-disconnect-test", None);
         let pad = session.pad_source_for(5);
         session.handle_source_button(pad, SourceButtonId::Pad(StandardButton::South), true);
         session.note_pad_disconnected(5);
@@ -2633,8 +2719,8 @@ mod tests {
     #[test]
     fn primary_pad_prefers_assigned_over_first_seen() {
         let mut session = crate::session::test_util::test_session();
-        session.note_pad_connected(7, "pad-first-parked");
-        session.note_pad_connected(8, "pad-second-assigned");
+        session.note_pad_connected(7, "pad-first-parked", None);
+        session.note_pad_connected(8, "pad-second-assigned", None);
         let mut next = session.settings_snapshot().clone();
         next.shared
             .input
@@ -2662,7 +2748,7 @@ mod tests {
         let before = session.input.pads.order.len();
         let _ = session.pad_source_for(-1);
         assert_eq!(session.input.pads.order.len(), before);
-        session.note_pad_connected(-1, "ghost");
+        session.note_pad_connected(-1, "ghost", None);
         assert_eq!(session.input.pads.order.len(), before);
         session.clear_input();
     }
@@ -2671,7 +2757,7 @@ mod tests {
     fn trigger_hysteresis_holds_through_the_release_band() {
         use nerust_input_traits::{GamepadAxis, StandardButton};
         let mut session = crate::session::test_util::test_session();
-        session.note_pad_connected(9, "pad-trigger-test");
+        session.note_pad_connected(9, "pad-trigger-test", None);
         let pad = session.pad_source_for(9);
         let mut next = session.settings_snapshot().clone();
         next.shared
@@ -2722,7 +2808,7 @@ mod tests {
             AttachmentId::new("test.topology.slot"),
             Some(Rc::new(MockTopologyProfile)),
         )]);
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         session.handle_source_axis(pad, GamepadAxis::LeftTrigger, 1.0);
         assert!(
@@ -2778,7 +2864,7 @@ mod tests {
             AttachmentId::new("test.topology.slot"),
             Some(Rc::new(MockTopologyProfile)),
         )]);
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         // Digital console: both sticks substitute.
         session.handle_source_axis(pad, GamepadAxis::LeftStickX, 0.8);
@@ -2833,7 +2919,7 @@ mod tests {
             AttachmentId::new("test.topology.slot"),
             Some(Rc::new(MockTopologyProfile)),
         )]);
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         // Override parking the hat on a live field, so the gate (not a
         // missing field) decides.
@@ -2901,7 +2987,7 @@ mod tests {
     fn switched_off_stick_reads_neutral_without_stranding_substitutes() {
         use nerust_input_traits::GamepadAxis;
         let mut session = crate::session::test_util::test_session();
-        session.note_pad_connected(11, "test-pad-11");
+        session.note_pad_connected(11, "test-pad-11", None);
         let pad = session.pad_source_for(11);
         // Sanity: the stick drives while on.
         session.handle_source_axis(pad, GamepadAxis::LeftStickX, 0.8);
@@ -2965,8 +3051,8 @@ mod tests {
             0,
             "revision starts at zero"
         );
-        session.note_pad_connected(11, "pad-a");
-        session.note_pad_connected(12, "pad-b");
+        session.note_pad_connected(11, "pad-a", None);
+        session.note_pad_connected(12, "pad-b", None);
         assert_eq!(session.pad_topology_revision(), 2, "connects bump revision");
         let live = session.live_pads();
         assert_eq!(live.len(), 2, "both connects list live");
@@ -2986,7 +3072,7 @@ mod tests {
         let live = session.live_pads();
         assert_eq!(live.len(), 1, "disconnect drops from the live list");
         assert_eq!(live[0], "pad-b", "the survivor stays listed");
-        session.note_pad_connected(13, "pad-a");
+        session.note_pad_connected(13, "pad-a", None);
         let live = session.live_pads();
         assert_eq!(live.len(), 2, "reconnect lists again");
         assert!(
