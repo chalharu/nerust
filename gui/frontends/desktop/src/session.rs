@@ -249,7 +249,7 @@ impl SessionAdapter {
         // macOS Home-gesture opt-out first: idempotent, so a pressed
         // Guide has a chance to arrive as a normal button below.
         #[cfg(target_os = "macos")]
-        gamepad::macos_gesture::suppress_home_gesture();
+        gamepad::suppress_home_gesture();
         if self.gamepads.is_none() {
             self.gamepads = gamepad::GilrsPoller::new();
         }

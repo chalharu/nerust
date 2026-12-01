@@ -195,6 +195,15 @@ impl PollSource for GilrsPoller {
     }
 }
 
+/// Ask every connected controller to hand its Home button to the app
+/// instead of the OS launcher. Idempotent and hotplug-proof: the
+/// gesture module re-enumerates controllers on each call, so the
+/// peripheral tick can invoke this every frame.
+#[cfg(target_os = "macos")]
+pub(crate) fn suppress_home_gesture() {
+    macos_gesture::suppress_home_gesture();
+}
+
 /// Platform motion producer: GameController profile on macOS, honest
 /// absence everywhere else until the raw-HID reader lands.
 pub(crate) fn motion_source() -> Box<dyn MotionSource> {
