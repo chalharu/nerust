@@ -64,10 +64,10 @@ impl SessionAdapter {
         &mut self.session
     }
 
-    /// Live-connected pads for the settings dialog: session-order index
-    /// and descriptor per pad. Disconnects vanish, reconnects reuse
-    /// their stable index.
-    pub(crate) fn live_pads(&self) -> Vec<(usize, String)> {
+    /// Live-connected pad descriptors for the settings dialog:
+    /// first-connect order. Disconnects vanish, reconnects reuse
+    /// their display slot.
+    pub(crate) fn live_pads(&self) -> Vec<String> {
         self.session.live_pads()
     }
 
@@ -80,25 +80,32 @@ impl SessionAdapter {
     /// Button layouts aligned with [`Self::live_pads`]: the poller's USB
     /// vendor per pad, resolved to a naming diamond. The kernel never
     /// sees vendors; the join happens here, at the presentation edge.
-    pub(crate) fn pad_layouts(&self) -> Vec<nerust_settings_core::labels::PadLayout> {
+    pub(crate) fn pad_layouts(
+        &self,
+    ) -> std::collections::BTreeMap<String, nerust_settings_core::labels::PadLayout> {
         use nerust_settings_core::labels::PadLayout;
         let live = self.session.live_pads();
-        let poller_vendors = self
+        let vendors: std::collections::HashMap<String, Option<u16>> = self
             .gamepads
             .poller_ref()
             .map(|poller| {
                 live.iter()
-                    .map(|(index, _)| {
-                        self.session
-                            .pad_device_for_index(*index)
-                            .and_then(|device| poller.vendor_for(device))
+                    .map(|device| {
+                        (
+                            device.clone(),
+                            self.session
+                                .pad_device_for_descriptor(device)
+                                .and_then(|device| poller.vendor_for(device)),
+                        )
                     })
-                    .collect::<Vec<_>>()
+                    .collect()
             })
-            .unwrap_or_else(|| vec![None; live.len()]);
-        poller_vendors
-            .into_iter()
-            .map(PadLayout::for_vendor)
+            .unwrap_or_default();
+        live.into_iter()
+            .map(|device| {
+                let layout = PadLayout::for_vendor(vendors.get(&device).copied().flatten());
+                (device, layout)
+            })
             .collect()
     }
 
@@ -762,12 +769,18 @@ mod tests {
             ShortcutBinding {
                 action: ShortcutAction::TogglePause,
                 key: None,
-                pads: vec![Some(StandardButton::RightTrigger)],
+                pads: std::collections::BTreeMap::from([(
+                    "test-pad-11".to_string(),
+                    StandardButton::RightTrigger,
+                )]),
             },
             ShortcutBinding {
                 action: ShortcutAction::Reset,
                 key: None,
-                pads: vec![Some(StandardButton::LeftTrigger)],
+                pads: std::collections::BTreeMap::from([(
+                    "test-pad-11".to_string(),
+                    StandardButton::LeftTrigger,
+                )]),
             },
         ];
         adapter

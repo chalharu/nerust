@@ -24,6 +24,7 @@ use panechord::backend::{View, WeakView};
 use panechord::{Binding, Choice, Command, Executor, Keyed, Store, Subscription};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     path::Path,
     rc::Rc,
     sync::Arc,
@@ -63,15 +64,23 @@ fn default_snapshot(factories: &[Arc<dyn CoreFactory>]) -> SettingsSnapshot {
 }
 
 /// Zip the live session pad list into dialog entries, pairing each
-/// rank with its button layout. Lengths always match live (one call
-/// builds both from the same poll).
-fn pad_entries(live: Vec<(usize, String)>, layouts: Vec<PadLayout>) -> Vec<PadEntry> {
+/// device with its button layout. Layouts ride the same poll, so every
+/// live device resolves; unknown devices fall back to Xbox caps.
+fn pad_entries(
+    live: Vec<String>,
+    layouts: &std::collections::BTreeMap<String, PadLayout>,
+) -> Vec<PadEntry> {
     live.into_iter()
-        .zip(layouts)
-        .map(|((session, name), layout)| PadEntry {
-            session,
-            name,
-            layout,
+        .map(|device| {
+            let layout = layouts
+                .get(&device)
+                .copied()
+                .unwrap_or(nerust_settings_core::labels::PadLayout::Xbox);
+            PadEntry {
+                device: device.clone(),
+                name: device,
+                layout,
+            }
         })
         .collect()
 }
@@ -132,13 +141,13 @@ impl StoragePathValidator for FilesystemValidator {
     }
 }
 
-/// One enumerated pad for the Gamepads page: the stable session-order
-/// index, the live device name, and its button layout. Disconnects drop
-/// from the live list (their index is reused on reconnect); the dialog
-/// rebuilds its blocks from this on hotplug.
+/// One enumerated pad for the Gamepads page: its device descriptor,
+/// the live device name, and its button layout. Disconnects drop
+/// from the live list; the dialog rebuilds its blocks from this on
+/// hotplug.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PadEntry {
-    pub session: usize,
+    pub device: String,
     pub name: String,
     pub layout: PadLayout,
 }
@@ -159,9 +168,9 @@ pub(crate) struct Editor {
     /// poll compares one integer instead of rebuilding pad entries.
     pad_revision: Cell<u64>,
     /// Per-pad inner tab selections, owned here so the derived bindings
-    /// in each block stay writable for the dialog lifetime. Never shrinks:
-    /// ranks are stable, so index `i` always means pad `i`.
-    pad_system_selections: RefCell<Vec<Store<String>>>,
+    /// in each block stay writable for the dialog lifetime. Keyed by
+    /// device descriptor, so blocks survive reconnect cycles.
+    pad_system_selections: RefCell<HashMap<String, Store<String>>>,
     closed: Rc<Cell<bool>>,
     status: Store<String>,
     page: Store<String>,
@@ -191,14 +200,14 @@ impl Editor {
         )
         .map_err(|error| error.to_string())?;
         let defaults = default_snapshot(adapter.factories());
-        let pads = Store::new(pad_entries(live, pad_layouts), executor.clone());
+        let pads = Store::new(pad_entries(live, &pad_layouts), executor.clone());
         Ok(Rc::new(Self {
             vm,
             baseline: Rc::new(RefCell::new(snapshot)),
             defaults,
             pads,
             pad_revision: Cell::new(adapter.pad_topology_revision()),
-            pad_system_selections: RefCell::new(Vec::new()),
+            pad_system_selections: RefCell::new(HashMap::new()),
             closed: Rc::new(Cell::new(false)),
             status: Store::new(String::new(), executor.clone()),
             page: Store::new("general".into(), executor.clone()),
@@ -265,21 +274,21 @@ impl Editor {
         self.systems_page.close();
         self.gamepads_page.close();
         self.pads.close();
-        for selection in self.pad_system_selections.borrow().iter() {
+        for selection in self.pad_system_selections.borrow().values() {
             selection.close();
         }
         self.close_prompt.close();
     }
 
     /// Per-pad inner tab selection, owned here so the binding in each
-    /// block outlives the block builder. Never shrinks: session indices
-    /// only grow, so index `i` always means session pad `i`.
-    pub(super) fn pad_system_selection(&self, session: usize) -> Store<String> {
+    /// block outlives the block builder. Keyed by device descriptor, so
+    /// blocks survive reconnect cycles.
+    pub(super) fn pad_system_selection(&self, device: &str) -> Store<String> {
         let mut selections = self.pad_system_selections.borrow_mut();
-        while selections.len() <= session {
-            selections.push(Store::new(String::new(), self.executor.clone()));
-        }
-        selections[session].clone()
+        selections
+            .entry(device.to_string())
+            .or_insert_with(|| Store::new(String::new(), self.executor.clone()))
+            .clone()
     }
 
     /// Push the live session pad list into the dialog. Returns true when
@@ -287,32 +296,22 @@ impl Editor {
     /// dangling outer tab selection falls back to the first live pad).
     /// Called once per frame while the dialog is open; the revision check
     /// makes unchanged frames free (no string clones). Layouts ride the
-    /// session-order pad list, so validation caps stay indexed by
-    /// session pad.
+    /// live device list, so validation caps stay keyed by device.
     pub(crate) fn sync_pads(
         &self,
         revision: u64,
-        live: Vec<(usize, String)>,
-        layouts: Vec<PadLayout>,
+        live: Vec<String>,
+        layouts: std::collections::BTreeMap<String, PadLayout>,
     ) -> bool {
         if revision == self.pad_revision.get() {
             return false;
         }
         self.pad_revision.set(revision);
-        let live = pad_entries(live, layouts.clone());
+        let live = pad_entries(live, &layouts);
         self.vm.set_pad_layouts(layouts);
-        {
-            let max = live.iter().map(|entry| entry.session).max();
-            let mut selections = self.pad_system_selections.borrow_mut();
-            if let Some(max) = max {
-                while selections.len() <= max {
-                    selections.push(Store::new(String::new(), self.executor.clone()));
-                }
-            }
-        }
         let keys: Vec<String> = live
             .iter()
-            .map(|entry| format!("pad-{}", entry.session))
+            .map(|entry| format!("pad-{}", entry.device))
             .collect();
         let _ = self.pads.update(move |pads| *pads = live);
         let current = self.gamepads_page.with(|page| page.clone());
