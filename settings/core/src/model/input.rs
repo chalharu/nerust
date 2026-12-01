@@ -23,17 +23,22 @@ pub struct InputSettings {
 
 /// Pad-level preferences shared by every system.
 ///
-/// Device-keyed tables, not fixed ports: one row per physical pad,
-/// named by its device descriptor. A pad keeps its slot, deadzone, and
-/// overrides across restarts and reconnects; a new device starts from
-/// defaults (a connect-time claim assigns the free player slot).
+/// Device-keyed tables, not fixed ports: one row per physical pad.
+/// Keys are UUID-hex bases with a per-unit ` #n` suffix on collisions
+/// (same model twice); legacy human names only survive as the fallback
+/// base when a pad reports a zero UUID. Display names ride separately
+/// in `pad_names` so keys stay stable while labels stay readable.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct GamepadSettings {
     /// Player slot, per-device switches, and stick deadzone per device
-    /// descriptor. Missing devices park; rows materialize on connect.
+    /// key. Missing devices park; rows materialize on connect.
     #[serde(default)]
     pub pad_ports: BTreeMap<String, PadPort>,
+    /// Display name per device key, written on connect. Settings rows
+    /// outlive disconnects, and keys alone (UUID-hex) are unreadable.
+    #[serde(default)]
+    pub pad_names: BTreeMap<String, String>,
 }
 
 /// One device's pad row: its player slot, per-device switches,
@@ -412,6 +417,10 @@ mod tests {
         assert!(
             gamepad.pad_ports.is_empty(),
             "no rows until a pad connects; the claim assigns Player 1"
+        );
+        assert!(
+            gamepad.pad_names.is_empty(),
+            "no display names until a pad connects either"
         );
         let migrated: super::PadPort =
             serde_json::from_str(r#"{"slot": 0}"#).expect("old save parses");
