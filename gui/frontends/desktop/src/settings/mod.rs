@@ -64,11 +64,14 @@ fn default_snapshot(factories: &[Arc<dyn CoreFactory>]) -> SettingsSnapshot {
 }
 
 /// Zip the live session pad list into dialog entries, pairing each
-/// device with its button layout. Layouts ride the same poll, so every
-/// live device resolves; unknown devices fall back to Xbox caps.
+/// device with its button layout and display name. Layouts ride the same
+/// poll, so every live device resolves; unknown devices fall back to Xbox
+/// caps. Names come from the settings vault (written on connect), with
+/// the bare key as fallback.
 fn pad_entries(
     live: Vec<String>,
     layouts: &std::collections::BTreeMap<String, PadLayout>,
+    names: &std::collections::BTreeMap<String, String>,
 ) -> Vec<PadEntry> {
     live.into_iter()
         .map(|device| {
@@ -76,9 +79,10 @@ fn pad_entries(
                 .get(&device)
                 .copied()
                 .unwrap_or(nerust_input_traits::PadLayout::Xbox);
+            let name = names.get(&device).cloned().unwrap_or(device.clone());
             PadEntry {
-                device: device.clone(),
-                name: device,
+                device,
+                name,
                 layout,
             }
         })
@@ -110,11 +114,14 @@ fn apply_reset_scope(
 
 /// Validation issues rendered in the draft language at the call site.
 /// The view model only carries structured kinds; text resolves here
-/// against the terminal (`SystemDefault` follows the OS locale).
+/// against the terminal (`SystemDefault` follows the OS locale). Device
+/// keys resolve through the vault display names so UUID-hex keys never
+/// leak into messages.
 fn issues_text(
     choice: AppLanguage,
     issues: &[ValidationIssue],
     layouts: &std::collections::BTreeMap<String, nerust_input_traits::PadLayout>,
+    names: &std::collections::BTreeMap<String, String>,
 ) -> String {
     use nerust_gui_viewmodel::settings::ValidationIssueKind;
     let language = crate::display_language(choice);
@@ -127,8 +134,9 @@ fn issues_text(
                 labels,
             } => {
                 let layout = layouts.get(pad).copied().unwrap_or_default();
+                let name = names.get(pad).map(String::as_str).unwrap_or(pad);
                 format!(
-                    "{pad}: {}: {}",
+                    "{name}: {}: {}",
                     nerust_settings_core::labels::pad_cap(*button, layout),
                     labels.join(", ")
                 )
@@ -218,7 +226,10 @@ impl Editor {
         )
         .map_err(|error| error.to_string())?;
         let defaults = default_snapshot(adapter.factories());
-        let pads = Store::new(pad_entries(live, &pad_layouts), executor.clone());
+        let pads = Store::new(
+            pad_entries(live, &pad_layouts, &snapshot.shared.input.gamepad.pad_names),
+            executor.clone(),
+        );
         Ok(Rc::new(Self {
             vm,
             baseline: Rc::new(RefCell::new(snapshot)),
@@ -318,7 +329,8 @@ impl Editor {
     /// dangling outer tab selection falls back to the first live pad).
     /// Called once per frame while the dialog is open; the revision check
     /// makes unchanged frames free (no string clones). Layouts ride the
-    /// live device list, so validation caps stay keyed by device.
+    /// live device list, so validation caps stay keyed by device; display
+    /// names ride the committed snapshot the connect already wrote.
     pub(crate) fn sync_pads(
         &self,
         revision: u64,
@@ -329,7 +341,8 @@ impl Editor {
             return false;
         }
         self.pad_revision.set(revision);
-        let live = pad_entries(live, &layouts);
+        let snapshot = self.vm.snapshot();
+        let live = pad_entries(live, &layouts, &snapshot.shared.input.gamepad.pad_names);
         let keys: Vec<String> = live
             .iter()
             .map(|entry| format!("pad-{}", entry.device))
@@ -350,11 +363,16 @@ impl Editor {
                     .map(|entry| (entry.device.clone(), entry.layout))
                     .collect()
             });
+        let names: std::collections::BTreeMap<String, String> = self.pads.with(|pads| {
+            pads.iter()
+                .map(|entry| (entry.device.clone(), entry.name.clone()))
+                .collect()
+        });
         let message = self
             .vm
             .finish()
             .err()
-            .map(|validation| issues_text(language, &validation.issues, &layouts))
+            .map(|validation| issues_text(language, &validation.issues, &layouts, &names))
             .unwrap_or_default();
         let _ = self.status.update(move |status| *status = message);
     }
@@ -382,7 +400,8 @@ impl Editor {
                     Err(error) => error.clone(),
                     Ok(()) => match vm.finish() {
                         Err(validation) => {
-                            issues_text(language, &validation.issues, &Default::default())
+                            let names = &vm.snapshot().shared.input.gamepad.pad_names;
+                            issues_text(language, &validation.issues, &Default::default(), names)
                         }
                         Ok(_) => String::new(),
                     },
@@ -426,7 +445,14 @@ impl Editor {
         let result = self
             .vm
             .finish()
-            .map_err(|validation| issues_text(language, &validation.issues, &Default::default()))
+            .map_err(|validation| {
+                issues_text(
+                    language,
+                    &validation.issues,
+                    &Default::default(),
+                    &self.vm.snapshot().shared.input.gamepad.pad_names,
+                )
+            })
             .and_then(|snapshot| {
                 apply(snapshot.clone())?;
                 self.baseline.replace(snapshot);
@@ -555,7 +581,13 @@ impl Editor {
                             let language = general.view.get().language;
                             match vm.finish() {
                                 Err(validation) => {
-                                    issues_text(language, &validation.issues, &Default::default())
+                                    let names = &vm.snapshot().shared.input.gamepad.pad_names;
+                                    issues_text(
+                                        language,
+                                        &validation.issues,
+                                        &Default::default(),
+                                        names,
+                                    )
                                 }
                                 Ok(_) => String::new(),
                             }

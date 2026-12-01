@@ -1164,8 +1164,9 @@ mod tests {
 
     /// Simulate enumeration: the headless adapter exposes no pads, so
     /// tests push the session list the live dialog snapshots at open.
-    /// Devices name themselves (live descriptors); layouts ride the
-    /// same poll. Revision 1: the headless adapter sits at topology zero.
+    /// Keys double as display names here (no pad_names rows in the test
+    /// vault); layouts ride the same poll. Revision 1: the headless
+    /// adapter sits at topology zero.
     fn sync_test_pads(editor: &Rc<Editor>) {
         editor.sync_pads(
             1,
@@ -1573,6 +1574,21 @@ mod tests {
             blocks[0].model.snapshot().label.get().is_empty(),
             "empty descriptors stay empty (connects reject them)"
         );
+    }
+
+    /// UUID-hex keys resolve through the vault display names; keys
+    /// without a stored name fall back to the key itself.
+    #[test]
+    fn pad_entries_resolve_vault_names_with_key_fallback() {
+        use super::super::pad_entries;
+        let live = vec!["0300uuidhex".to_string(), "bare-pad".to_string()];
+        let names =
+            std::collections::BTreeMap::from([("0300uuidhex".to_string(), "My Pad".to_string())]);
+        let entries = pad_entries(live, &test_layouts(&["0300uuidhex", "bare-pad"]), &names);
+        assert_eq!(entries[0].device, "0300uuidhex");
+        assert_eq!(entries[0].name, "My Pad");
+        assert_eq!(entries[1].device, "bare-pad");
+        assert_eq!(entries[1].name, "bare-pad");
     }
 
     /// Disconnecting the selected pad falls the outer tab selection back

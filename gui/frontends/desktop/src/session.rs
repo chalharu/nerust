@@ -819,7 +819,9 @@ mod tests {
         adapter
             .apply_settings(next)
             .expect("rebind triggers to shortcuts");
-        adapter.handle_mut().note_pad_connected(11, "test-pad-11");
+        adapter
+            .handle_mut()
+            .note_pad_connected(11, "test-pad-11", None);
         // Reset fires on the left trigger while running ...
         let lt_press = GamepadEvent::Axis {
             axis: GamepadAxis::LeftTrigger,

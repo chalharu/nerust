@@ -177,6 +177,58 @@ pub(crate) fn trigger_capture_button(axis: GamepadAxis, value: f32) -> Option<St
     }
 }
 
+/// Live-unique settings keys for identical pads, minted where the live
+/// set is visible (the poller). First unit keeps the bare UUID-hex (or
+/// name) base; siblings take the lowest free `base#n`. Suffixes never
+/// move once assigned, and a freed bare key is reusable: re-announcing
+/// the same device keeps its key, disconnects free it. Pure state, no
+/// HID access, so the whole policy pins in unit tests.
+#[derive(Debug, Default)]
+pub(crate) struct PadKeyAssigner {
+    /// Frontend device id → (identity base, suffix; `None` is bare).
+    live: std::collections::HashMap<i32, (String, Option<u32>)>,
+}
+
+impl PadKeyAssigner {
+    fn key(base: &str, suffix: Option<u32>) -> String {
+        match suffix {
+            None => base.to_string(),
+            Some(n) => format!("{base}#{n}"),
+        }
+    }
+
+    /// Key for a connecting pad. Same device re-announcing the same base
+    /// keeps its key (duplicate connects never fork rows).
+    pub(crate) fn assign(&mut self, device: i32, base: &str) -> String {
+        if let Some((known, _)) = self.live.get(&device)
+            && known == base
+        {
+            let suffix = self.live.get(&device).and_then(|(_, suffix)| *suffix);
+            return Self::key(base, suffix);
+        }
+        let mut used = std::collections::HashSet::new();
+        for (known, suffix) in self.live.values() {
+            if known == base {
+                used.insert(suffix.unwrap_or(0));
+            }
+        }
+        let mut n = 0;
+        while used.contains(&n) {
+            n += 1;
+        }
+        let suffix = (n != 0).then_some(n);
+        let key = Self::key(base, suffix);
+        self.live.insert(device, (base.to_string(), suffix));
+        key
+    }
+
+    /// Free a disconnected device's key. Siblings keep theirs; the bare
+    /// key becomes reusable for the next connect.
+    pub(crate) fn remove(&mut self, device: i32) {
+        self.live.remove(&device);
+    }
+}
+
 /// Frame-polled gilrs source: the UI frame loop drains it once per
 /// tick, thread-free.
 pub(crate) struct GilrsPoller {
@@ -187,6 +239,8 @@ pub(crate) struct GilrsPoller {
     /// Already-reported unmapped inputs (`device:detail`). Real hardware
     /// reports first sighting only; repeats stay silent.
     unmapped: std::collections::HashSet<String>,
+    /// Live-unique key mint for identical pads (UUID-hex + `#n`).
+    keys: PadKeyAssigner,
 }
 
 impl GilrsPoller {
@@ -196,6 +250,7 @@ impl GilrsPoller {
                 gilrs,
                 vendors: std::collections::HashMap::new(),
                 unmapped: std::collections::HashSet::new(),
+                keys: PadKeyAssigner::default(),
             }),
             Err(error) => {
                 log::warn!("gilrs unavailable: {error:?}");
@@ -227,11 +282,24 @@ impl GilrsPoller {
                 if let Some(vendor) = gamepad.vendor_id() {
                     self.vendors.insert(device, vendor);
                 }
+                // Identity base for the settings row: UUID-hex when the pad
+                // reports one (fixed SDL-GUID rules: bus, VID, PID, version,
+                // so the same unit reconnects to the same key while distinct
+                // units stay apart), else the human name. The per-unit
+                // suffix for identical pads is assigned below, where the
+                // live set is visible.
+                let uuid = gamepad.uuid();
+                let base = if uuid == [0; 16] {
+                    gamepad.name().to_owned()
+                } else {
+                    uuid.iter().map(|byte| format!("{byte:02x}")).collect()
+                };
+                let descriptor = self.keys.assign(device, &base);
                 // One line per connect: name/vendor/uuid pin the SDL
                 // mapping entry (or its absence via `mapping`), which is
                 // what decides whether buttons below arrive named.
                 log::info!(
-                    "pad connected: device={device} name={:?} vendor={:?} uuid={} mapping={:?}",
+                    "pad connected: device={device} key={descriptor} name={:?} vendor={:?} uuid={} mapping={:?}",
                     gamepad.name(),
                     gamepad.vendor_id(),
                     gamepad
@@ -242,11 +310,13 @@ impl GilrsPoller {
                     gamepad.mapping_source(),
                 );
                 GamepadEvent::Connected {
-                    descriptor: gamepad.name().to_owned(),
+                    descriptor,
+                    name: Some(gamepad.name().to_owned()),
                 }
             }
             GilrsEventType::Disconnected => {
                 self.vendors.remove(&device);
+                self.keys.remove(device);
                 GamepadEvent::Disconnected
             }
             GilrsEventType::ButtonPressed(button, _)
@@ -454,6 +524,7 @@ mod tests {
                 device: 0,
                 event: GamepadEvent::Connected {
                     descriptor: "pad-a".to_string(),
+                    name: None,
                 },
             },
             DeviceEvent {
@@ -609,6 +680,27 @@ mod tests {
         );
         assert_eq!(gc_layout_for_vendor_name("8BitDo Pro 2"), PadLayout::Xbox);
         assert_eq!(gc_layout_for_vendor_name(""), PadLayout::Xbox);
+    }
+
+    #[test]
+    fn pad_keys_stay_bare_until_a_sibling_connects() {
+        let mut keys = PadKeyAssigner::default();
+        assert_eq!(keys.assign(0, "0300ab"), "0300ab");
+        // A different base never interferes.
+        assert_eq!(keys.assign(1, "0300cd"), "0300cd");
+        // Second identical unit takes the lowest free suffix.
+        assert_eq!(keys.assign(2, "0300ab"), "0300ab#1");
+        assert_eq!(keys.assign(3, "0300ab"), "0300ab#2");
+        // Re-announcing the same device keeps its key (duplicate
+        // connects never fork rows).
+        assert_eq!(keys.assign(2, "0300ab"), "0300ab#1");
+        // Disconnecting the bare unit frees it; the sibling keeps #1
+        // and the next connect re-takes the bare key.
+        keys.remove(0);
+        assert_eq!(keys.assign(4, "0300ab"), "0300ab");
+        // Removing an unknown device is a no-op.
+        keys.remove(99);
+        assert_eq!(keys.assign(5, "0300ab"), "0300ab#3");
     }
 
     #[test]
