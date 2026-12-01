@@ -15,17 +15,18 @@ pub enum CaptureTarget {
         attachment: String,
         control: String,
     },
-    /// One per-pad game-button override.
+    /// One per-pad game-button override, named by device descriptor.
     PadBinding {
         system: Box<dyn SystemId>,
-        pad: usize,
+        pad: String,
         attachment: String,
         control: String,
     },
-    /// One per-pad shortcut button. The keyboard column stays global
-    /// (`Shortcut`); each pad owns its own button for the same action.
+    /// One per-pad shortcut button, named by device descriptor. The
+    /// keyboard column stays global (`Shortcut`); each pad owns its own
+    /// button for the same action.
     PadShortcut {
-        pad: usize,
+        pad: String,
         action: ShortcutAction,
     },
     Shortcut(ShortcutAction),
@@ -40,11 +41,10 @@ impl CaptureTarget {
         }
     }
 
-    /// Connection-order pad for override and per-pad shortcut rows;
-    /// `None` elsewhere.
-    pub fn pad(&self) -> Option<usize> {
+    /// Owning device descriptor for per-pad rows; `None` elsewhere.
+    pub fn pad(&self) -> Option<&str> {
         match self {
-            Self::PadBinding { pad, .. } | Self::PadShortcut { pad, .. } => Some(*pad),
+            Self::PadBinding { pad, .. } | Self::PadShortcut { pad, .. } => Some(pad),
             _ => None,
         }
     }
@@ -100,7 +100,7 @@ fn binding_key_for(
 fn pad_game_button_for(
     snapshot: &SettingsSnapshot,
     system: &dyn nerust_core_traits::identity::SystemId,
-    pad: usize,
+    pad: &str,
     attachment: &str,
     control: &str,
 ) -> Option<StandardButton> {
@@ -152,7 +152,7 @@ pub fn current_pad_binding(
 ) -> Option<StandardButton> {
     match target {
         CaptureTarget::PadShortcut { pad, action } => {
-            shortcut_row_for(snapshot, action).and_then(|row| row.pads.get(*pad).copied().flatten())
+            shortcut_row_for(snapshot, action).and_then(|row| row.pads.get(pad).copied())
         }
         _ => None,
     }
@@ -168,7 +168,7 @@ pub fn current_pad_game_binding(
             pad,
             attachment,
             control,
-        } => pad_game_button_for(snapshot, system.as_ref(), *pad, attachment, control),
+        } => pad_game_button_for(snapshot, system.as_ref(), pad, attachment, control),
         _ => None,
     }
 }
@@ -237,10 +237,14 @@ pub fn apply_capture_pad_target(
                 .iter_mut()
                 .find(|b| b.action == *action)
             {
-                if binding.pads.len() <= *pad {
-                    binding.pads.resize(*pad + 1, None);
+                match button {
+                    Some(button) => {
+                        binding.pads.insert(pad.clone(), button);
+                    }
+                    None => {
+                        binding.pads.remove(pad.as_str());
+                    }
                 }
-                binding.pads[*pad] = button;
             }
             true
         }
@@ -250,21 +254,14 @@ pub fn apply_capture_pad_target(
             attachment,
             control,
         } => {
-            // Missing systems materialize; out-of-range pads fail.
+            // Missing systems and devices materialize.
             let settings = snapshot
                 .shared
                 .input
                 .systems
                 .entry(system.clone_box())
                 .or_default();
-            let bindings = if settings.pad_bindings.len() <= *pad {
-                settings
-                    .pad_bindings
-                    .resize_with(*pad + 1, Default::default);
-                &mut settings.pad_bindings[*pad]
-            } else {
-                &mut settings.pad_bindings[*pad]
-            };
+            let bindings = settings.pad_bindings.entry(pad.clone()).or_default();
             bindings.retain(|binding| {
                 !(binding.attachment.as_str() == attachment
                     && matches!(&binding.control, PersistedControlId::Digital(id) if id == control))
@@ -393,7 +390,7 @@ mod tests {
         let mut snapshot = snapshot_with_binding("test.att", "test.ctrl", Key::KeyZ);
         snapshot.shared.input.shortcuts.keyboard = default_shortcut_bindings();
         let shortcut = CaptureTarget::PadShortcut {
-            pad: 1,
+            pad: "pad-a".to_string(),
             action: ShortcutAction::TogglePause,
         };
         assert!(apply_capture_pad_target(
@@ -404,16 +401,16 @@ mod tests {
         assert_eq!(
             current_pad_binding(&snapshot, &shortcut),
             Some(StandardButton::Start),
-            "pad 1 column takes the press"
+            "the device column takes the press"
         );
         let other = CaptureTarget::PadShortcut {
-            pad: 0,
+            pad: "pad-b".to_string(),
             action: ShortcutAction::TogglePause,
         };
         assert_eq!(
             current_pad_binding(&snapshot, &other),
-            Some(StandardButton::Guide),
-            "pad 0 keeps its default"
+            None,
+            "other devices stay unbound"
         );
         assert!(apply_capture_pad_target(&mut snapshot, &shortcut, None));
         assert_eq!(current_pad_binding(&snapshot, &shortcut), None);
@@ -477,7 +474,7 @@ mod tests {
                         keyboard: vec![ShortcutBinding {
                             action: ShortcutAction::TogglePause,
                             key: None,
-                            pads: Vec::new(),
+                            pads: Default::default(),
                         }],
                     },
                     ..Default::default()
@@ -505,10 +502,10 @@ mod tests {
         assert_eq!(label, Some("Z"));
     }
 
-    fn pad_target(pad: usize) -> CaptureTarget {
+    fn pad_target(pad: &str) -> CaptureTarget {
         CaptureTarget::PadBinding {
             system: Box::new(TestSysId),
-            pad,
+            pad: pad.to_string(),
             attachment: "test.att".into(),
             control: "test.ctrl".into(),
         }
@@ -518,8 +515,8 @@ mod tests {
     fn pad_game_binding_round_trips_per_pad() {
         use nerust_input_traits::StandardButton;
         let mut snapshot = snapshot_with_binding("test.att", "test.ctrl", Key::KeyZ);
-        let first = pad_target(0);
-        let second = pad_target(1);
+        let first = pad_target("pad-a");
+        let second = pad_target("pad-b");
         assert_eq!(current_pad_game_binding(&snapshot, &first), None);
         assert!(apply_capture_pad_target(
             &mut snapshot,
@@ -563,11 +560,11 @@ mod tests {
         let mut snapshot = snapshot_with_binding("test.att", "test.ctrl", Key::KeyZ);
         assert!(apply_capture_pad_target(
             &mut snapshot,
-            &pad_target(9),
+            &pad_target("pad-far"),
             Some(StandardButton::South)
         ));
         assert_eq!(
-            current_pad_game_binding(&snapshot, &pad_target(9)),
+            current_pad_game_binding(&snapshot, &pad_target("pad-far")),
             Some(StandardButton::South)
         );
     }
@@ -575,7 +572,7 @@ mod tests {
     #[test]
     fn pad_game_binding_ignores_keyboard_capture() {
         let mut snapshot = snapshot_with_binding("test.att", "test.ctrl", Key::KeyZ);
-        let target = pad_target(0);
+        let target = pad_target("pad-a");
         apply_capture_target(&mut snapshot, &target, Some(Key::KeyA));
         assert_eq!(current_pad_game_binding(&snapshot, &target), None);
         assert_eq!(current_binding_key(&snapshot, &target), None);

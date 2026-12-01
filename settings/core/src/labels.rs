@@ -92,16 +92,6 @@ pub fn port_summary(i18n: I18n, names: &[String]) -> String {
     }
 }
 
-/// Connection-order pad label (`Gamepad 1` / `ゲームパッド 1`). The number
-/// is connection order, never the player slot, in both languages.
-pub fn pad_label(i18n: I18n, index: usize) -> String {
-    let pad = index + 1;
-    match i18n.language() {
-        AppLanguage::Japanese => format!("ゲームパッド {pad}"),
-        _ => format!("Gamepad {pad}"),
-    }
-}
-
 /// Description for a controller-slot choice row: which port the row drives
 /// is in the row label, so the description only states the action.
 pub fn slot_description(i18n: I18n) -> String {
@@ -126,15 +116,6 @@ mod tests {
 
     fn en() -> I18n {
         I18n::new(AppLanguage::English)
-    }
-
-    #[test]
-    fn pad_label_numbers_ranks_in_both_languages() {
-        assert_eq!(pad_label(en(), 0), "Gamepad 1");
-        assert_eq!(
-            pad_label(I18n::new(AppLanguage::Japanese), 1),
-            "ゲームパッド 2"
-        );
     }
 
     fn ja() -> I18n {

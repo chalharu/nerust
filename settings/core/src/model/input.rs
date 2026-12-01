@@ -28,26 +28,65 @@ pub struct InputSettings {
 
 /// Pad-level preferences shared by every system.
 ///
-/// Open tables, not fixed ports: one entry per affinity-order pad,
-/// grown on demand as new pads appear. Ranks are device-stable, not
-/// boot-stable: `device_order` remembers every known device, so a
-/// reconnect (even after a restart) reuses its rank — and its slot,
-/// deadzone, and overrides — while a new device appends a fresh row.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Device-keyed tables, not fixed ports: one row per physical pad,
+/// named by its device descriptor. A pad keeps its slot, deadzone, and
+/// overrides across restarts and reconnects; a new device starts from
+/// defaults (a connect-time claim assigns the free player slot).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct GamepadSettings {
-    pub pad_ports: Vec<PadPort>,
-    /// Known device descriptors in rank order (append-only): rank `i`
-    /// names `device_order[i]`'s pad. Learned on connect, persisted
-    /// with the settings, so ranks survive restarts. Descriptors round
-    /// through the session topology, never the wire: two identical pads
-    /// sharing one name still share one rank (descriptor-identity
-    /// trade-off, same as before).
-    #[serde(default)]
-    pub device_order: Vec<String>,
+    /// Player slot, per-device switches, and stick deadzone per device
+    /// descriptor. Missing devices park; rows materialize on connect.
+    #[serde(default, deserialize_with = "de_string_map")]
+    pub pad_ports: BTreeMap<String, PadPort>,
 }
 
-/// One affinity-order pad: its player slot, per-device switches,
+/// Lenient device-keyed table decoding: maps load entry by entry, while
+/// rank-indexed arrays from older files decode to an empty table (their
+/// rows name no device, so nothing is attributable). The rest of the
+/// settings file is untouched, and whole-file fallback still covers
+/// anything worse.
+fn de_string_map<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    struct Table<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T> serde::de::Visitor<'de> for Table<T>
+    where
+        T: serde::Deserialize<'de>,
+    {
+        type Value = BTreeMap<String, T>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a device-keyed table or a legacy rank array")
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(BTreeMap::new())
+        }
+
+        fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+        where
+            M: serde::de::MapAccess<'de>,
+        {
+            let mut out = BTreeMap::new();
+            while let Some((key, value)) = map.next_entry::<String, T>()? {
+                out.insert(key, value);
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_any(Table(std::marker::PhantomData))
+}
+
+/// One device's pad row: its player slot, per-device switches,
 /// and stick deadzone. Stick/trigger routing is automatic (see the
 /// session input policy): digital-only consoles get stick substitutes
 /// and trigger doubling, analog consoles take the raw axes.
@@ -94,40 +133,18 @@ impl Default for PadPort {
     }
 }
 
-impl Default for GamepadSettings {
-    fn default() -> Self {
-        Self {
-            // Rank 0 keeps Player 1, so the first pad ever connected
-            // drives immediately. Every other row parks: connect-time
-            // auto-claim assigns the lowest live-free slot, so swapping
-            // one pad for another keeps Player 1 without opening the
-            // dialog (a presumptuous Player-2 default would pin the new
-            // pad away from a free Player 1 instead).
-            pad_ports: vec![
-                PadPort {
-                    slot: Some(0),
-                    ..PadPort::default()
-                },
-                PadPort::default(),
-                PadPort::default(),
-                PadPort::default(),
-            ],
-            device_order: Vec::new(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SystemInputSettings {
     pub keyboard_profiles: BTreeMap<String, KeyboardProfile>,
-    /// Per-pad game-button overrides, indexed by affinity-order pad.
+    /// Per-pad game-button overrides, keyed by device descriptor.
     /// Sparse: entries name only remapped `(attachment, control)` pairs;
     /// everything else falls back to the fixed standard layout, so an
     /// empty table behaves exactly like the old build. Absolute
     /// attachments (like keyboard bindings): an explicit entry wins over
-    /// the pad's player-slot routing. Grows with `pad_ports`.
-    pub pad_bindings: Vec<Vec<PadBinding>>,
+    /// the pad's player-slot routing.
+    #[serde(default, deserialize_with = "de_string_map")]
+    pub pad_bindings: BTreeMap<String, Vec<PadBinding>>,
 }
 
 impl SystemInputSettings {
@@ -197,49 +214,49 @@ pub struct ShortcutSettings {
 }
 
 /// Canonical default shortcut bindings (single source: the seeder and
-/// the defaults use this). Pad buttons are per-pad: pad 0 and pad 1
-/// pause with Guide out of the box, matching their default assignment.
+/// the defaults use this). Pad columns start unbound: bindings name
+/// physical devices, and no device exists at seed time.
 pub fn default_shortcut_bindings() -> Vec<ShortcutBinding> {
     vec![
         ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: Some(Key::Space),
-            pads: vec![Some(StandardButton::Guide), Some(StandardButton::Guide)],
+            pads: BTreeMap::new(),
         },
         ShortcutBinding {
             action: ShortcutAction::SaveActiveSlot,
             key: Some(Key::F5),
-            pads: Vec::new(),
+            pads: BTreeMap::new(),
         },
         ShortcutBinding {
             action: ShortcutAction::SelectNextSlot,
             key: Some(Key::F6),
-            pads: Vec::new(),
+            pads: BTreeMap::new(),
         },
         ShortcutBinding {
             action: ShortcutAction::SelectPreviousSlot,
             key: Some(Key::F7),
-            pads: Vec::new(),
+            pads: BTreeMap::new(),
         },
         ShortcutBinding {
             action: ShortcutAction::LoadActiveSlot,
             key: Some(Key::F8),
-            pads: Vec::new(),
+            pads: BTreeMap::new(),
         },
         ShortcutBinding {
             action: ShortcutAction::ToggleFullscreen,
             key: Some(Key::F11),
-            pads: Vec::new(),
+            pads: BTreeMap::new(),
         },
         ShortcutBinding {
             action: ShortcutAction::Reset,
             key: None,
-            pads: Vec::new(),
+            pads: BTreeMap::new(),
         },
         ShortcutBinding {
             action: ShortcutAction::OpenDebugger,
             key: Some(Key::F4),
-            pads: Vec::new(),
+            pads: BTreeMap::new(),
         },
     ]
 }
@@ -261,22 +278,17 @@ pub fn shortcut_key_label(
 
 /// Pad shortcut conflicts: one button driving two or more actions on
 /// the same pad. Pads are independent (the same button on another pad
-/// is fine), so conflicts key on `(pad, button)`. First binding still
+/// is fine), so conflicts key on `(device, button)`. First binding still
 /// wins at runtime; this only feeds validation.
 pub fn pad_shortcut_conflicts(
     bindings: &[ShortcutBinding],
-) -> std::collections::BTreeMap<(usize, StandardButton), Vec<ShortcutAction>> {
+) -> std::collections::BTreeMap<(String, StandardButton), Vec<ShortcutAction>> {
     let mut by_button =
-        std::collections::BTreeMap::<(usize, StandardButton), Vec<ShortcutAction>>::new();
+        std::collections::BTreeMap::<(String, StandardButton), Vec<ShortcutAction>>::new();
     for binding in bindings {
-        for (pad, button) in binding
-            .pads
-            .iter()
-            .enumerate()
-            .filter_map(|(pad, button)| button.map(|button| (pad, button)))
-        {
+        for (device, button) in binding.pads.iter() {
             by_button
-                .entry((pad, button))
+                .entry((device.clone(), *button))
                 .or_default()
                 .push(binding.action);
         }
@@ -343,11 +355,11 @@ pub fn ensure_default_shortcuts(settings: &mut ShortcutSettings) {
 pub struct ShortcutBinding {
     pub action: ShortcutAction,
     pub key: Option<Key>,
-    /// Per-pad shortcut buttons, session-indexed like `pad_ports`: entry
-    /// `i` is pad `i`'s button for this action. Missing entries read as
+    /// Per-pad shortcut buttons, keyed by device descriptor: the entry
+    /// is that pad's button for this action. Missing devices read as
     /// unbound; only the pads listed here fire the action.
-    #[serde(default)]
-    pub pads: Vec<Option<StandardButton>>,
+    #[serde(default, deserialize_with = "de_string_map")]
+    pub pads: BTreeMap<String, StandardButton>,
 }
 
 #[derive(
@@ -431,37 +443,36 @@ mod tests {
         // Same button for two actions on the same pad conflicts; the
         // same button on another pad is independent.
         let mut doubled = defaults;
-        doubled
-            .iter_mut()
-            .find(|binding| binding.action == ShortcutAction::Reset)
-            .expect("reset row")
-            .pads = vec![Some(StandardButton::Guide), Some(StandardButton::Start)];
+        for (action, button) in [
+            (ShortcutAction::TogglePause, StandardButton::Guide),
+            (ShortcutAction::Reset, StandardButton::Guide),
+        ] {
+            doubled
+                .iter_mut()
+                .find(|binding| binding.action == action)
+                .expect("row exists")
+                .pads
+                .insert("pad-a".to_string(), button);
+        }
         let conflicts = pad_shortcut_conflicts(&doubled);
         assert_eq!(conflicts.len(), 1);
-        let actions = &conflicts[&(0, StandardButton::Guide)];
+        let actions = &conflicts[&("pad-a".to_string(), StandardButton::Guide)];
         assert!(actions.contains(&ShortcutAction::TogglePause));
         assert!(actions.contains(&ShortcutAction::Reset));
     }
 
     #[test]
-    fn gamepad_defaults_park_extra_pads_without_alias() {
-        use super::DEFAULT_DEADZONE_PERCENT;
+    fn gamepad_defaults_start_empty_and_old_arrays_decode_empty() {
         let gamepad = super::GamepadSettings::default();
         assert!(
-            gamepad
-                .pad_ports
-                .iter()
-                .all(|port| port.deadzone_percent == DEFAULT_DEADZONE_PERCENT),
-            "every pad starts at the default deadzone"
+            gamepad.pad_ports.is_empty(),
+            "no rows until a pad connects; the claim assigns Player 1"
         );
-        assert_eq!(gamepad.pad_ports[0].slot, Some(0));
-        assert_eq!(gamepad.pad_ports[1].slot, None);
-        // Affinity list starts empty and old files parse without it.
-        assert!(gamepad.device_order.is_empty(), "no known devices yet");
-        let migrated_settings: super::GamepadSettings =
-            serde_json::from_str(r#"{"pad_ports": []}"#).expect("old settings parse");
-        assert!(migrated_settings.device_order.is_empty());
-        assert_eq!(gamepad.pad_ports[2].slot, None);
+        // Rank-indexed arrays from older files name no device: they
+        // decode to an empty table instead of failing the whole file.
+        let migrated: super::GamepadSettings =
+            serde_json::from_str(r#"{"pad_ports": [{"slot": 0}]}"#).expect("old array parses");
+        assert!(migrated.pad_ports.is_empty());
         // Old saves lack the device flags: they migrate on.
         let migrated: super::PadPort =
             serde_json::from_str(r#"{"slot": 0}"#).expect("old save parses");
@@ -492,7 +503,7 @@ mod tests {
             keyboard: vec![ShortcutBinding {
                 action: ShortcutAction::TogglePause,
                 key: Some(Key::F4),
-                pads: Vec::new(),
+                pads: BTreeMap::new(),
             }],
         };
         ensure_default_shortcuts(&mut settings);
@@ -522,7 +533,7 @@ mod tests {
         let rebound = vec![ShortcutBinding {
             action: ShortcutAction::OpenDebugger,
             key: Some(Key::F2),
-            pads: Vec::new(),
+            pads: BTreeMap::new(),
         }];
         assert_eq!(
             shortcut_key_label(&rebound, ShortcutAction::OpenDebugger),
@@ -532,7 +543,7 @@ mod tests {
         let unbound = vec![ShortcutBinding {
             action: ShortcutAction::OpenDebugger,
             key: None,
-            pads: Vec::new(),
+            pads: BTreeMap::new(),
         }];
         assert_eq!(
             shortcut_key_label(&unbound, ShortcutAction::OpenDebugger),
