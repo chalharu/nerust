@@ -166,27 +166,29 @@ impl GilrsPoller {
                 // Axis travel below carries the same press.
                 return None;
             }
-            GilrsEventType::ButtonPressed(button, _) => {
+            GilrsEventType::ButtonPressed(button, code) => {
                 let mapped = match map_button(button) {
                     Some(mapped) => mapped,
                     None => {
-                        self.note_unmapped(device, &format!("button {button:?}"));
+                        self.note_unmapped(device, &format!("button {button:?} (code {code})"));
                         return None;
                     }
                 };
+                log::debug!("pad button {mapped:?} pressed=true on device {device}");
                 GamepadEvent::Button {
                     button: mapped,
                     pressed: true,
                 }
             }
-            GilrsEventType::ButtonReleased(button, _) => {
+            GilrsEventType::ButtonReleased(button, code) => {
                 let mapped = match map_button(button) {
                     Some(mapped) => mapped,
                     None => {
-                        self.note_unmapped(device, &format!("button {button:?}"));
+                        self.note_unmapped(device, &format!("button {button:?} (code {code})"));
                         return None;
                     }
                 };
+                log::debug!("pad button {mapped:?} pressed=false on device {device}");
                 GamepadEvent::Button {
                     button: mapped,
                     pressed: false,
@@ -207,12 +209,12 @@ impl GilrsPoller {
                     value,
                 }
             }
-            GilrsEventType::ButtonChanged(button, _, _) => {
-                self.note_unmapped(device, &format!("button travel {button:?}"));
+            GilrsEventType::ButtonChanged(button, _, code) => {
+                self.note_unmapped(device, &format!("button travel {button:?} (code {code})"));
                 return None;
             }
-            GilrsEventType::AxisChanged(axis, _, _) if map_axis(axis).is_none() => {
-                self.note_unmapped(device, &format!("axis {axis:?}"));
+            GilrsEventType::AxisChanged(axis, _, code) if map_axis(axis).is_none() => {
+                self.note_unmapped(device, &format!("axis {axis:?} (code {code})"));
                 return None;
             }
             GilrsEventType::AxisChanged(axis, value, _) => GamepadEvent::Axis {
