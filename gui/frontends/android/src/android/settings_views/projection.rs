@@ -19,8 +19,8 @@ use super::pads::build_pad_sections;
 use super::vm::{VmDeps, build_vm};
 use super::wire::{
     CaptureSlot, CaptureWire, GamepadInfo, KeyboardInfo, PLAYER_PORTS, RowWire, SectionWire,
-    ViewPayload, button_row, capture_row, choice_row, encode_target, group_row, header_row,
-    info_row, number_row, player_id, player_label, rank_for_member, target_row_key, toggle_row,
+    ViewPayload, bare_member, button_row, capture_row, choice_row, encode_target, group_row,
+    header_row, info_row, number_row, player_id, player_label, target_row_key, toggle_row,
 };
 use crate::bridge_contract::SETTINGS_SCHEMA_VERSION;
 use nerust_settings_core::i18n::I18n;
@@ -708,7 +708,7 @@ fn overlay_detail_section(
 /// with one capture row per binding. The keyboard block shows only while
 /// a keyboard is connected (keyboards are hot-pluggable like pads now);
 /// every connected pad gets its own `Gamepad (name)` block showing only
-/// its pad column. Capture accepts either input from any row and lands
+/// that pad's column. Capture accepts either input from any row and lands
 /// it in the matching column; Clear on a row clears only that row's
 /// column. With neither device connected, an empty-state row explains
 /// itself instead of opening a dead prompt. Fullscreen and debugger are
@@ -720,7 +720,6 @@ fn shortcuts_section(
     i18n: I18n,
     keyboards: &[KeyboardInfo],
     gamepads: &[GamepadInfo],
-    pad_order: &[String],
 ) -> SectionWire {
     // Shortcut targets encode no system (the encoder drops it for the
     // `shortcut` kind and the decoder never reads it); bindings carry
@@ -763,14 +762,11 @@ fn shortcuts_section(
             ));
         }
     }
-    // One block per connected pad: the pad column is per-pad now, so
+    // One block per connected pad: the pad column is per-device now, so
     // each pad shows and captures its own buttons. Capture from a row
     // lands in that pad's column; Clear clears only that row's column.
-    // Ranks are 1-based in row keys, matching the pad mapping rows.
     for info in gamepads {
-        let Some(rank) = rank_for_member(pad_order, &info.member) else {
-            continue;
-        };
+        let device = bare_member(&info.member);
         let layout = nerust_settings_core::labels::PadLayout::for_vendor(info.vendor_id);
         rows.push(header_row(format!(
             "{} ({})",
@@ -781,9 +777,12 @@ fn shortcuts_section(
             let Some(action) = target.action() else {
                 continue;
             };
-            let target = CaptureTarget::PadShortcut { pad: rank, action };
+            let target = CaptureTarget::PadShortcut {
+                pad: device.to_string(),
+                action,
+            };
             rows.push(capture_row(
-                &format!("controls.{}.pad{}", target_row_key(&target), rank + 1),
+                &format!("controls.{}.pad.{device}", target_row_key(&target)),
                 label.clone(),
                 String::new(),
                 shortcut_binding_text(snapshot, &target, i18n, Some(layout)),
@@ -842,7 +841,7 @@ fn build_controllers_sections(
     let mut sections = vec![
         controllers_quick_section(i18n),
         overlay_detail_section(&snapshot.local.touch_overlay, touch_capable, i18n),
-        shortcuts_section(vm, snapshot, i18n, keyboards, gamepads, pad_order),
+        shortcuts_section(vm, snapshot, i18n, keyboards, gamepads),
     ];
     sections.extend(build_pad_sections(vm, snapshot, i18n, gamepads, pad_order));
     sections

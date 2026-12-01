@@ -203,8 +203,8 @@ fn apply_set_command(
         return Ok(false);
     }
     if is_gamepad_radio_key(&command.key) {
-        // Single writer with the desktop VM: the radio speaks ranks, the
-        // view model owns the growth and the exclusive assign.
+        // Single writer with the desktop VM: the radio speaks devices,
+        // the view model owns the exclusive assign.
         let row = find_row(sections, &command.key)?;
         if row.kind != RowKind::Choice {
             return Err(format!("{}: not a gamepad radio row", command.key));
@@ -217,11 +217,11 @@ fn apply_set_command(
         let Some(port_index) = PLAYER_PORTS.iter().position(|known| *known == port) else {
             return Err(format!("unknown port: {port}"));
         };
-        let pad: Option<usize> = choice(row, command.index)?;
+        let pad: Option<String> = choice(row, command.index)?;
         match pad {
-            Some(pad) => vm
+            Some(device) => vm
                 .gamepads
-                .set_pad_port(pad, Some(port_index))
+                .set_pad_port(&device, Some(port_index))
                 .map_err(|error| error.to_string())?,
             None => vm
                 .gamepads
@@ -266,14 +266,14 @@ fn apply_capture_command(
             // clear whole (they never carry a pad twin); per-device
             // shortcut rows clear only their own column so a keyboard
             // Clear never strands a pad twin (and vice versa). The column
-            // rides the row key suffix (`.kbd` vs `.padN`).
+            // rides the row key suffix (`.kbd` vs `.pad.<device>`).
             match &target {
                 CaptureTarget::Shortcut(_) if command.key.ends_with(".kbd") => {
                     vm.capture
                         .clear_key(&target)
                         .map_err(|error| error.to_string())?;
                 }
-                CaptureTarget::Shortcut(_) if command.key.ends_with(".pad") => {
+                CaptureTarget::Shortcut(_) if command.key.contains(".pad.") => {
                     vm.capture
                         .clear_pad(&target)
                         .map_err(|error| error.to_string())?;
@@ -568,20 +568,13 @@ fn apply_reset_dynamic_scope(
             .port_devices
             .insert(port.to_string(), members);
         if let Some(port_index) = PLAYER_PORTS.iter().position(|known| *known == port) {
-            for (index, entry) in snapshot
-                .shared
-                .input
-                .gamepad
-                .pad_ports
-                .iter_mut()
-                .enumerate()
-            {
+            for (device, entry) in snapshot.shared.input.gamepad.pad_ports.iter_mut() {
                 let slot = default
                     .shared
                     .input
                     .gamepad
                     .pad_ports
-                    .get(index)
+                    .get(device)
                     .and_then(|pad| pad.slot)
                     .filter(|slot| *slot == port_index);
                 if slot.is_some() || entry.slot == Some(port_index) {
@@ -624,16 +617,17 @@ fn apply_reset_dynamic_scope(
         }
         return Err(format!("unknown reset scope: {scope}"));
     }
-    if let Some(pad) = scope.strip_prefix("pad.") {
-        return reset_pad_scope(snapshot, default, scope, pad);
+    if let Some(device) = scope.strip_prefix("pad.") {
+        return reset_pad_scope(snapshot, default, scope, device);
     }
     Err(format!("unknown reset scope: {scope}"))
 }
 
 /// Keys screens list keyboard bindings only: clear those overrides back
 /// to the sparse default, but keep this system's per-pad overrides. Pad
-/// mappings belong to the pad screens (`reset.pad.N`); each reset covers
-/// exactly the rows on its own screen, so a keys reset never wipes pad work.
+/// mappings belong to the pad screens (`reset.pad.<device>`); each reset
+/// covers exactly the rows on its own screen, so a keys reset never
+/// wipes pad work.
 fn reset_keys_scope(
     snapshot: &mut SettingsSnapshot,
     deps: &VmDeps,
@@ -660,19 +654,17 @@ fn reset_pad_scope(
     snapshot: &mut SettingsSnapshot,
     default: &SettingsSnapshot,
     scope: &str,
-    pad: &str,
+    device: &str,
 ) -> Result<(), String> {
-    let index: usize = pad
-        .split('.')
-        .next()
-        .and_then(|segment| segment.parse().ok())
-        .filter(|index| *index >= 1)
-        .map(|index: usize| index - 1)
-        .ok_or_else(|| format!("unknown reset scope: {scope}"))?;
-    let Some(default_port) = default.shared.input.gamepad.pad_ports.get(index) else {
-        return Err(format!("unknown reset scope: {scope}"));
-    };
-    let Some(port) = snapshot.shared.input.gamepad.pad_ports.get_mut(index) else {
+    let default_port = default
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .get(device)
+        .cloned()
+        .unwrap_or_default();
+    let Some(port) = snapshot.shared.input.gamepad.pad_ports.get_mut(device) else {
         return Err(format!("unknown reset scope: {scope}"));
     };
     port.deadzone_percent = default_port.deadzone_percent;
@@ -680,7 +672,7 @@ fn reset_pad_scope(
     port.left_stick_enabled = default_port.left_stick_enabled;
     port.right_stick_enabled = default_port.right_stick_enabled;
     for settings in snapshot.shared.input.systems.values_mut() {
-        if let Some(entries) = settings.pad_bindings.get_mut(index) {
+        if let Some(entries) = settings.pad_bindings.get_mut(device) {
             entries.clear();
         }
     }
@@ -755,17 +747,13 @@ pub(crate) fn finish_snapshot(
     .map_err(|error| vec![error])
 }
 
-/// 1-based pad-screen segment (`pad.3.deadzone` → `2`). Rejects
-/// out-of-range screens before the view-model guard, so a tampered wire
-/// key fails loud here.
-fn pad_screen_index(key: &str) -> Result<usize, String> {
-    let index: usize = key
-        .strip_prefix("pad.")
-        .and_then(|rest| rest.split('.').next())
-        .and_then(|segment| segment.parse().ok())
-        .ok_or_else(|| format!("bad pad key: {key}"))?;
-    (index >= 1)
-        .then_some(index - 1)
+/// Device segment of a pad-screen key (`pad.<device>.deadzone` → the
+/// device). Rejects malformed keys before the view-model guard, so a
+/// tampered wire key fails loud here.
+fn pad_screen_device<'a>(key: &'a str, suffix: &str) -> Result<&'a str, String> {
+    key.strip_prefix("pad.")
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .filter(|device| !device.is_empty())
         .ok_or_else(|| format!("bad pad key: {key}"))
 }
 
@@ -849,31 +837,31 @@ fn apply_view_model_command(
                 .map_err(|error| error.to_string())
         }
         key if key.starts_with("pad.") && key.ends_with(".deadzone") => {
-            let pad = pad_screen_index(key)?;
+            let device = pad_screen_device(key, ".deadzone")?;
             let value: u8 = range_value(&command.key, command.number)?;
             vm.gamepads
-                .set_deadzone(pad, value)
+                .set_deadzone(device, value)
                 .map_err(|error| error.to_string())
         }
         key if key.starts_with("pad.") && key.ends_with(".dpad") => {
-            let pad = pad_screen_index(key)?;
+            let device = pad_screen_device(key, ".dpad")?;
             let value = toggle_value(row, command.index)?;
             vm.gamepads
-                .set_dpad_enabled(pad, value)
+                .set_dpad_enabled(device, value)
                 .map_err(|error| error.to_string())
         }
         key if key.starts_with("pad.") && key.ends_with(".stick_left") => {
-            let pad = pad_screen_index(key)?;
+            let device = pad_screen_device(key, ".stick_left")?;
             let value = toggle_value(row, command.index)?;
             vm.gamepads
-                .set_left_stick_enabled(pad, value)
+                .set_left_stick_enabled(device, value)
                 .map_err(|error| error.to_string())
         }
         key if key.starts_with("pad.") && key.ends_with(".stick_right") => {
-            let pad = pad_screen_index(key)?;
+            let device = pad_screen_device(key, ".stick_right")?;
             let value = toggle_value(row, command.index)?;
             vm.gamepads
-                .set_right_stick_enabled(pad, value)
+                .set_right_stick_enabled(device, value)
                 .map_err(|error| error.to_string())
         }
         "notifications.error_enabled" => {

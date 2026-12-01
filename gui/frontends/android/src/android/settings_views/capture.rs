@@ -15,7 +15,7 @@ use nerust_settings_core::editor::CaptureTarget;
 use super::keycode::{android_keycode_to_button, android_keycode_to_key};
 use super::projection::{Projection, project_fresh};
 use super::vm::{VmDeps, build_vm, sync_snapshot_from_vm, with_vm_deps};
-use super::wire::{CaptureSlot, ViewPayload, rank_for_member};
+use super::wire::{CaptureSlot, ViewPayload};
 
 /// Hardware key routing for capture: Android keycodes to `Key`. Only
 /// pressed events with an active capture mutate. Returns the refreshed
@@ -40,11 +40,10 @@ pub(crate) fn apply_hardware_key(
             // normal. The target gates which side lands; the shared tail
             // applies every granted side, so the two columns never fork.
             let target = target.clone();
-            // Rank, not live position: the target pad is a settings
-            // rank, so the pressing pad must resolve the same way or a
-            // reconnect cycle would reject its own pad's buttons.
-            let pad =
-                pad_descriptor.and_then(|descriptor| rank_for_member(truth.pad_order, descriptor));
+            // Device descriptor, never a position: the target pad names
+            // its device, so the pressing pad must match by descriptor or
+            // a reconnect cycle would reject its own pad's buttons.
+            let pad = pad_descriptor;
             let (key, button) = if let Some(want) = target.pad() {
                 // Per-pad mapping rows take only their own pad's
                 // buttons: a press from another pad (or a keyboard key)
@@ -151,10 +150,10 @@ pub(crate) fn apply_motion_capture(
             return Ok((None, false));
         };
         let target = target.clone();
-        // Rank, not live position: same gate as the key path, so a
-        // reconnect cycle cannot skew per-pad routing here either.
-        let pad =
-            pad_descriptor.and_then(|descriptor| rank_for_member(truth.pad_order, descriptor));
+        // Device descriptor, never a position: same gate as the key
+        // path, so a reconnect cycle cannot skew per-pad routing here
+        // either.
+        let pad = pad_descriptor;
         // Same gate as the key path: per-pad rows take only their own
         // pad's press, shortcuts take any pad, game rows take none.
         let granted = if let Some(want) = target.pad() {

@@ -1,15 +1,15 @@
-//! Per-pad settings screens: one `pad.<n>` screen per settings rank.
+//! Per-pad settings screens: one `pad.<device>` screen per known device.
 //!
 //! Pure projection like the rest of `settings_views`: reads the view model,
 //! the draft snapshot, and the vault device truth, and returns wire rows.
 //! No mutation.
 //!
-//! Screens iterate stable settings ranks, never the live list position:
-//! a disconnect/reconnect cycle compacts the live list but ranks (and the
-//! session commit path) stand still, so a rank-skewed screen would edit a
-//! stranger pad's overrides while the game reads another. Live-unknown
-//! pads (scan raced ahead of the connect event) get info-only provisional
-//! screens; they re-resolve on reopen once the mirror catches up.
+//! Screens key on device descriptors, never positions: a disconnect cycle
+//! compacts the live list but settings rows follow their device, so a
+//! reconnect can never skew a screen onto a stranger pad's overrides.
+//! Live-unknown devices (scan raced ahead of the connect event) get
+//! info-only provisional screens; they re-resolve on reopen once the
+//! mirror catches up.
 
 use nerust_gui_runtime::settings::SettingsSnapshot;
 use nerust_gui_viewmodel::settings::SettingsViewModel;
@@ -17,21 +17,20 @@ use nerust_settings_core::{editor::CaptureTarget, i18n::UiText, model::input::DE
 
 use super::wire::{
     GamepadInfo, PLAYER_PORTS, RowWire, SectionWire, button_row, capture_row, encode_target,
-    header_row, info_row, live_for_rank, number_row, player_label, toggle_row,
+    header_row, info_row, live_for_device, number_row, player_label, toggle_row,
 };
 use nerust_settings_core::i18n::I18n;
-use nerust_settings_core::labels::pad_label;
 
-/// Per-pad settings screens: one `pad.<n>` screen per stable settings
-/// rank, with its own deadzone, hat switch, and per-system button mapping.
+/// Per-pad settings screens: one `pad.<device>` screen per known device,
+/// with its own deadzone, hat switch, and per-system button mapping.
 /// Stick/trigger routing is automatic (the live console declares analog
 /// controls or not), so no toggles: only the hat stays manual.
-/// Ranks (not live positions) key the screens: the session commit path
-/// reads overrides by rank, so the screens must write by rank too, or a
-/// reconnect cycle would silently redirect edits to a stranger pad.
-/// Unconnected ranks hide their capture rows (nothing to press) but keep
+/// Devices (not live positions) key the screens: the session commit path
+/// reads overrides by device, so the screens must write by device too, or
+/// a reconnect cycle would silently redirect edits to a stranger pad.
+/// Unconnected devices hide their capture rows (nothing to press) but keep
 /// their settings, which restore on reconnect. Ports are player slots,
-/// not devices: the rank table (not device ids) is what persists.
+/// not devices: the device table (not device ids) is what persists.
 pub(super) fn build_pad_sections(
     vm: &SettingsViewModel,
     snapshot: &SettingsSnapshot,
@@ -40,21 +39,29 @@ pub(super) fn build_pad_sections(
     pad_order: &[String],
 ) -> Vec<SectionWire> {
     let gamepad = &snapshot.shared.input.gamepad;
-    // Stable universe: every settings row plus every mirrored rank.
-    // Unknown live members (scan raced ahead of the connect event) wait
-    // for the next connect instead of earning placeholder screens.
-    let width = gamepad.pad_ports.len().max(pad_order.len());
-    let mut out = Vec::with_capacity(width);
-    for rank in 0..width {
-        let live = live_for_rank(gamepads, pad_order, rank);
+    // Stable universe: every settings device plus every mirrored live
+    // device, boot order first. Unknown live members (scan raced ahead
+    // of the connect event) wait for the next connect instead of earning
+    // placeholder screens.
+    let mut devices: Vec<String> = pad_order.to_vec();
+    let mut extra: Vec<&String> = gamepad
+        .pad_ports
+        .keys()
+        .filter(|device| !devices.iter().any(|known| known == *device))
+        .collect();
+    extra.sort();
+    devices.extend(extra.into_iter().cloned());
+    let mut out = Vec::with_capacity(devices.len());
+    for device in devices {
+        let live = live_for_device(gamepads, &device);
         let layout = nerust_settings_core::labels::PadLayout::for_vendor(
             live.and_then(|info| info.vendor_id),
         );
-        out.push(pad_rank_section(
+        out.push(pad_device_section(
             vm,
             snapshot,
             i18n,
-            rank,
+            &device,
             live.map(|info| info.name.clone()),
             layout,
         ));
@@ -62,30 +69,30 @@ pub(super) fn build_pad_sections(
     out
 }
 
-/// One rank's screen: assignment readout, deadzone, hat switch, mapping
-/// rows (assigned live ranks only), and the screen reset. Disconnected
-/// ranks hide their mapping captures (nothing to press); their edits
+/// One device's screen: assignment readout, deadzone, hat switch, mapping
+/// rows (assigned live devices only), and the screen reset. Disconnected
+/// devices hide their mapping captures (nothing to press); their edits
 /// persist and restore on reconnect.
-fn pad_rank_section(
+fn pad_device_section(
     vm: &SettingsViewModel,
     snapshot: &SettingsSnapshot,
     i18n: I18n,
-    rank: usize,
+    device: &str,
     live_name: Option<String>,
     layout: nerust_settings_core::labels::PadLayout,
 ) -> SectionWire {
-    // Disconnected ranks keep every row except mapping captures (nothing
+    // Disconnected devices keep every row except mapping captures (nothing
     // to press); their edits persist and restore on reconnect.
     let live = live_name.is_some();
     let gamepad = &snapshot.shared.input.gamepad;
-    let pad_id = format!("pad.{}", rank + 1);
-    let port = gamepad.pad_ports.get(rank);
+    let pad_id = format!("pad.{device}");
+    let port = gamepad.pad_ports.get(device);
     // Assigned player slot, if any. Mapping rows below scope to
     // this pad's own player: other players' rows carry defaults
     // this pad can never drive, and edits there land overrides
     // that gameplay parks, so they only mislead.
     let slot = port.and_then(|pad| pad.slot);
-    let name = live_name.unwrap_or_else(|| pad_label(i18n, rank));
+    let name = live_name.unwrap_or_else(|| device.to_string());
     // Assignment readout: the player this pad drives plus the pad's
     // own name. No drill-down: the Devices gear is the single path
     // into pad screens, so the graph stays a tree and the Kotlin
@@ -153,7 +160,7 @@ fn pad_rank_section(
     // the rows return with the pad.
     if let Some(slot) = slot.filter(|_| live) {
         for input in vm.inputs() {
-            rows.extend(pad_system_rows(input, &pad_id, rank, slot, layout));
+            rows.extend(pad_system_rows(input, &pad_id, device, slot, layout));
         }
     } else if slot.is_none() {
         rows.push(info_row(
@@ -183,7 +190,7 @@ fn pad_rank_section(
 fn pad_system_rows(
     input: &nerust_gui_viewmodel::settings::InputSettingsViewModel,
     pad_id: &str,
-    rank: usize,
+    device: &str,
     slot: usize,
     layout: nerust_settings_core::labels::PadLayout,
 ) -> Vec<RowWire> {
@@ -230,7 +237,7 @@ fn pad_system_rows(
             pending.push((
                 CaptureTarget::PadBinding {
                     system: view.system_id.clone_box(),
-                    pad: rank,
+                    pad: device.to_string(),
                     attachment: attachment.to_string(),
                     control: control.to_string(),
                 },

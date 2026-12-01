@@ -89,18 +89,22 @@ pub(super) fn build_vm(
     // writebacks restore it via `sync_snapshot_from_vm`.
     let mut resolved = snapshot.clone();
     resolved.shared.general.language = i18n.language();
-    // Session-order button layouts for validation messages, resolved from
+    // Per-device button layouts for validation messages, resolved from
     // live USB vendors: conflict names match the caps on the pad itself.
-    let pad_layouts: Vec<nerust_settings_core::labels::PadLayout> = pad_order
-        .iter()
-        .map(|want| {
-            gamepads
-                .iter()
-                .find(|info| super::wire::bare_member(&info.member) == *want)
-                .and_then(|info| info.vendor_id)
-        })
-        .map(nerust_settings_core::labels::PadLayout::for_vendor)
-        .collect();
+    let pad_layouts: std::collections::BTreeMap<String, nerust_settings_core::labels::PadLayout> =
+        pad_order
+            .iter()
+            .map(|want| {
+                let layout = gamepads
+                    .iter()
+                    .find(|info| super::wire::bare_member(&info.member) == *want)
+                    .and_then(|info| info.vendor_id);
+                (
+                    want.clone(),
+                    nerust_settings_core::labels::PadLayout::for_vendor(layout),
+                )
+            })
+            .collect();
     SettingsViewModel::new(
         resolved,
         deps.factories.clone(),
