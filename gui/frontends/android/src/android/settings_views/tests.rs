@@ -195,7 +195,7 @@ fn overlay_always_roundtrip_through_finish() {
     let (mut snapshot, _) = test_payload();
     let next = set(&mut snapshot, "controls.overlay_visibility", 0, 0);
     assert_eq!(row(&next, "controls.overlay_visibility").selected, 0);
-    match finish_snapshot(&snapshot, None, &[], &[]) {
+    match finish_snapshot(&snapshot, None) {
         Ok(done) => assert_eq!(
             done.local.touch_overlay.visibility,
             TouchOverlayVisibility::Always
@@ -1667,8 +1667,6 @@ fn pad_press_on_game_row_leaves_capture_pending() {
             &snapshot,
             &test_deps(),
             sys_display(AppLanguage::SystemDefault),
-            &[],
-            &[],
         )
         .expect("vm builds");
         let keyboards = test_keyboards();
@@ -1736,8 +1734,6 @@ fn first_shortcut_capture_key(snapshot: &SettingsSnapshot) -> String {
             snapshot,
             &test_deps(),
             sys_display(AppLanguage::SystemDefault),
-            &[],
-            &[],
         )
         .expect("vm builds");
         let keyboards = test_keyboards();
@@ -1927,8 +1923,6 @@ fn analog_trigger_motion_ignores_noise_and_game_rows() {
             &snapshot,
             &test_deps(),
             sys_display(AppLanguage::SystemDefault),
-            &[],
-            &[],
         )
         .expect("vm builds");
         let keyboards = test_keyboards();
@@ -2069,8 +2063,6 @@ fn capture_round_trips_through_hardware_keys() {
             &snapshot,
             &test_deps(),
             sys_display(AppLanguage::SystemDefault),
-            &[],
-            &[],
         )
         .expect("vm builds");
         let keyboards = test_keyboards();
@@ -2171,8 +2163,6 @@ fn clear_binding_unbinds_without_keyboard() {
             &snapshot,
             &test_deps(),
             sys_display(AppLanguage::SystemDefault),
-            &[],
-            &[],
         )
         .expect("vm builds");
         let keyboards = test_keyboards();
@@ -2212,8 +2202,6 @@ fn number_rows_advertise_vm_accepted_bounds() {
             &snapshot,
             &test_deps(),
             sys_display(AppLanguage::SystemDefault),
-            &[],
-            &[],
         )
         .expect("vm builds");
         let keyboards = test_keyboards();
@@ -2259,11 +2247,9 @@ fn empty_slots_surface_live_issues() {
             &snapshot,
             &test_deps(),
             sys_display(AppLanguage::SystemDefault),
-            &[],
-            &[],
         )
         .expect("vm builds");
-        draft_issues(&vm, sys_display(AppLanguage::SystemDefault))
+        draft_issues(&vm, sys_display(AppLanguage::SystemDefault), &[])
     });
     assert!(
         probed.iter().any(|issue| issue.contains("controller")),
@@ -2271,15 +2257,9 @@ fn empty_slots_surface_live_issues() {
     );
     // Japanese resolves the same kind through the localized template.
     let japanese = with_test_deps(|| {
-        let vm = build_vm(
-            &snapshot,
-            &test_deps(),
-            sys_display(AppLanguage::Japanese),
-            &[],
-            &[],
-        )
-        .expect("vm builds");
-        draft_issues(&vm, sys_display(AppLanguage::Japanese))
+        let vm = build_vm(&snapshot, &test_deps(), sys_display(AppLanguage::Japanese))
+            .expect("vm builds");
+        draft_issues(&vm, sys_display(AppLanguage::Japanese), &[])
     });
     assert!(
         japanese
@@ -4359,9 +4339,9 @@ fn finish_rejects_conflicting_bindings() {
     with_test_deps(|| {
         let mut snapshot = default_snapshot();
         snapshot.local.audio.master_volume_percent = 100;
-        assert!(finish_snapshot(&snapshot, None, &[], &[]).is_ok());
+        assert!(finish_snapshot(&snapshot, None).is_ok());
         snapshot.local.audio.latency_ms = 5;
-        assert!(finish_snapshot(&snapshot, None, &[], &[]).is_err());
+        assert!(finish_snapshot(&snapshot, None).is_err());
     });
 }
 

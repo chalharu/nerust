@@ -10,10 +10,10 @@ use nerust_gui_viewmodel::settings::{
     ValidationIssue, ViewModelError,
     dto::{ChoiceView, choice_position},
 };
+use nerust_input_traits::PadLayout;
 use nerust_settings_core::{
     editor::CaptureTarget,
     i18n::{I18n, UiText},
-    labels::PadLayout,
     model::{
         app_state::DesktopAppState, input::ensure_default_shortcuts, language::AppLanguage,
         local::HostBackendLocalSettings, shared::DesktopSharedSettings,
@@ -75,7 +75,7 @@ fn pad_entries(
             let layout = layouts
                 .get(&device)
                 .copied()
-                .unwrap_or(nerust_settings_core::labels::PadLayout::Xbox);
+                .unwrap_or(nerust_input_traits::PadLayout::Xbox);
             PadEntry {
                 device: device.clone(),
                 name: device,
@@ -111,11 +111,30 @@ fn apply_reset_scope(
 /// Validation issues rendered in the draft language at the call site.
 /// The view model only carries structured kinds; text resolves here
 /// against the terminal (`SystemDefault` follows the OS locale).
-fn issues_text(choice: AppLanguage, issues: &[ValidationIssue]) -> String {
+fn issues_text(
+    choice: AppLanguage,
+    issues: &[ValidationIssue],
+    layouts: &std::collections::BTreeMap<String, nerust_input_traits::PadLayout>,
+) -> String {
+    use nerust_gui_viewmodel::settings::ValidationIssueKind;
     let language = crate::display_language(choice);
     issues
         .iter()
-        .map(|issue| issue.message(language))
+        .map(|issue| match &issue.kind {
+            ValidationIssueKind::PadConflict {
+                pad,
+                button,
+                labels,
+            } => {
+                let layout = layouts.get(pad).copied().unwrap_or_default();
+                format!(
+                    "{pad}: {}: {}",
+                    nerust_settings_core::labels::pad_cap(*button, layout),
+                    labels.join(", ")
+                )
+            }
+            _ => issue.message(language),
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -196,7 +215,6 @@ impl Editor {
             adapter.supported_sample_rates(),
             Rc::new(FilesystemValidator),
             crate::terminal_language(),
-            pad_layouts.clone(),
         )
         .map_err(|error| error.to_string())?;
         let defaults = default_snapshot(adapter.factories());
@@ -264,6 +282,10 @@ impl Editor {
         self.vm.capture.apply_captured_pad(button);
         self.validation_status();
     }
+
+    pub(crate) fn pad_revision(&self) -> u64 {
+        self.pad_revision.get()
+    }
     pub(crate) fn close(&self) {
         self.closed.set(true);
         self.vm.capture.cancel_capture();
@@ -308,7 +330,6 @@ impl Editor {
         }
         self.pad_revision.set(revision);
         let live = pad_entries(live, &layouts);
-        self.vm.set_pad_layouts(layouts);
         let keys: Vec<String> = live
             .iter()
             .map(|entry| format!("pad-{}", entry.device))
@@ -323,11 +344,17 @@ impl Editor {
     }
     fn validation_status(&self) {
         let language = self.vm.general.view.get().language;
+        let layouts: std::collections::BTreeMap<String, nerust_input_traits::PadLayout> =
+            self.pads.with(|pads| {
+                pads.iter()
+                    .map(|entry| (entry.device.clone(), entry.layout))
+                    .collect()
+            });
         let message = self
             .vm
             .finish()
             .err()
-            .map(|validation| issues_text(language, &validation.issues))
+            .map(|validation| issues_text(language, &validation.issues, &layouts))
             .unwrap_or_default();
         let _ = self.status.update(move |status| *status = message);
     }
@@ -354,7 +381,9 @@ impl Editor {
                 let message = match &result {
                     Err(error) => error.clone(),
                     Ok(()) => match vm.finish() {
-                        Err(validation) => issues_text(language, &validation.issues),
+                        Err(validation) => {
+                            issues_text(language, &validation.issues, &Default::default())
+                        }
                         Ok(_) => String::new(),
                     },
                 };
@@ -397,7 +426,7 @@ impl Editor {
         let result = self
             .vm
             .finish()
-            .map_err(|validation| issues_text(language, &validation.issues))
+            .map_err(|validation| issues_text(language, &validation.issues, &Default::default()))
             .and_then(|snapshot| {
                 apply(snapshot.clone())?;
                 self.baseline.replace(snapshot);
@@ -525,7 +554,9 @@ impl Editor {
                         Ok(()) => {
                             let language = general.view.get().language;
                             match vm.finish() {
-                                Err(validation) => issues_text(language, &validation.issues),
+                                Err(validation) => {
+                                    issues_text(language, &validation.issues, &Default::default())
+                                }
                                 Ok(_) => String::new(),
                             }
                         }

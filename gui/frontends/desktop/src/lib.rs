@@ -692,15 +692,14 @@ impl MainHost {
         // Skipped when the dialog is closed; the revision check makes
         // unchanged frames free.
         if let Some(editor) = self.settings_editor.borrow().clone() {
-            let (revision, live, layouts) = {
-                let app = self.application.borrow();
-                (
-                    app.session().pad_topology_revision(),
-                    app.session().live_pads(),
-                    app.session().pad_layouts(),
-                )
-            };
-            editor.sync_pads(revision, live, layouts);
+            let revision = self.application.borrow().session().pad_topology_revision();
+            if editor.pad_revision() != revision {
+                let (live, layouts) = {
+                    let app = self.application.borrow();
+                    (app.session().live_pads(), app.session().pad_layouts())
+                };
+                editor.sync_pads(revision, live, layouts);
+            }
         }
         for cut in cuts {
             self.route_cut(Some(cut));

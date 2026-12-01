@@ -2,7 +2,6 @@ use nerust_core_traits::identity::SystemId;
 use nerust_input_traits::{AttachmentId, StandardButton};
 use nerust_settings_core::editor::CaptureTarget;
 use nerust_settings_core::model::{
-    input::PadBinding,
     language::AppLanguage,
     local::{
         NotificationAreaMode, NotificationColor, NotificationPosition, RumbleTarget, ScalingMode,
@@ -144,12 +143,10 @@ pub struct InputTabView {
     /// Per-machine binding sections (controller attachments).
     pub sections: Vec<BindingSectionView>,
     pub conflicts: Vec<InputConflictView>,
-    /// Per-pad button overrides for this machine, keyed by device
-    /// descriptor. The gamepad tab subscribes to the input
-    /// views, so pad writes must surface here: without this field the
-    /// projected view compares equal across pad edits and the gamepads
-    /// page never rebuilds.
-    pub pad_bindings: std::collections::BTreeMap<String, Vec<PadBinding>>,
+    /// Fingerprint of the per-pad overrides for this machine. Pad writes
+    /// do not touch keyboard sections, so without this the projected view
+    /// compares equal and mapping rows never rebuild.
+    pub pad_fingerprint: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -10,13 +10,8 @@ pub const IMPLICIT_PROFILE_ID: &str = "default";
 pub const DEFAULT_DEADZONE_PERCENT: u8 = 10;
 
 /// Hard ceiling for per-pad deadzones in percent: the schema range for
-/// file-loaded and direct sets. The desktop slider spans it; Android
-/// offers `DEADZONE_STEPS`, so files may carry values off that list.
+/// file-loaded and direct sets. Both frontends span it.
 pub const DEADZONE_MAX_PERCENT: u8 = 90;
-
-/// Deadzone choices offered by the settings UI (common range; the schema
-/// ceiling above stays wider for worn sticks and file-loaded values).
-pub const DEADZONE_STEPS: [u8; 7] = [0, 5, 10, 15, 20, 25, 30];
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -37,53 +32,8 @@ pub struct InputSettings {
 pub struct GamepadSettings {
     /// Player slot, per-device switches, and stick deadzone per device
     /// descriptor. Missing devices park; rows materialize on connect.
-    #[serde(default, deserialize_with = "de_string_map")]
+    #[serde(default)]
     pub pad_ports: BTreeMap<String, PadPort>,
-}
-
-/// Lenient device-keyed table decoding: maps load entry by entry, while
-/// rank-indexed arrays from older files decode to an empty table (their
-/// rows name no device, so nothing is attributable). The rest of the
-/// settings file is untouched, and whole-file fallback still covers
-/// anything worse.
-fn de_string_map<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::Deserialize<'de>,
-{
-    struct Table<T>(std::marker::PhantomData<T>);
-
-    impl<'de, T> serde::de::Visitor<'de> for Table<T>
-    where
-        T: serde::Deserialize<'de>,
-    {
-        type Value = BTreeMap<String, T>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-            formatter.write_str("a device-keyed table or a legacy rank array")
-        }
-
-        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-        where
-            A: serde::de::SeqAccess<'de>,
-        {
-            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-            Ok(BTreeMap::new())
-        }
-
-        fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
-        where
-            M: serde::de::MapAccess<'de>,
-        {
-            let mut out = BTreeMap::new();
-            while let Some((key, value)) = map.next_entry::<String, T>()? {
-                out.insert(key, value);
-            }
-            Ok(out)
-        }
-    }
-
-    deserializer.deserialize_any(Table(std::marker::PhantomData))
 }
 
 /// One device's pad row: its player slot, per-device switches,
@@ -96,16 +46,15 @@ pub struct PadPort {
     pub slot: Option<usize>,
     #[serde(default = "default_pad_deadzone")]
     pub deadzone_percent: u8,
-    /// Physical dpad enable per pad. True by default (and for old saves
-    /// missing the field): the pad screen parks it when off.
-    #[serde(default = "default_dpad_enabled")]
+    /// Physical dpad enable per pad. A switched-off hat parks physical
+    /// presses while sticks still drive through substitutes.
+    #[serde(default = "default_true")]
     pub dpad_enabled: bool,
-    /// Stick enables per pad. True by default (and for old saves missing
-    /// the fields): a switched-off stick reads neutral, so neither its
-    /// axis nor its dpad substitutes drive anything.
-    #[serde(default = "default_stick_enabled")]
+    /// Stick enables per pad. A switched-off stick reads neutral, so
+    /// neither its axis nor its substitutes drive anything.
+    #[serde(default = "default_true")]
     pub left_stick_enabled: bool,
-    #[serde(default = "default_stick_enabled")]
+    #[serde(default = "default_true")]
     pub right_stick_enabled: bool,
 }
 
@@ -113,11 +62,7 @@ fn default_pad_deadzone() -> u8 {
     DEFAULT_DEADZONE_PERCENT
 }
 
-fn default_dpad_enabled() -> bool {
-    true
-}
-
-fn default_stick_enabled() -> bool {
+fn default_true() -> bool {
     true
 }
 
@@ -143,7 +88,7 @@ pub struct SystemInputSettings {
     /// empty table behaves exactly like the old build. Absolute
     /// attachments (like keyboard bindings): an explicit entry wins over
     /// the pad's player-slot routing.
-    #[serde(default, deserialize_with = "de_string_map")]
+    #[serde(default)]
     pub pad_bindings: BTreeMap<String, Vec<PadBinding>>,
 }
 
@@ -358,7 +303,7 @@ pub struct ShortcutBinding {
     /// Per-pad shortcut buttons, keyed by device descriptor: the entry
     /// is that pad's button for this action. Missing devices read as
     /// unbound; only the pads listed here fire the action.
-    #[serde(default, deserialize_with = "de_string_map")]
+    #[serde(default)]
     pub pads: BTreeMap<String, StandardButton>,
 }
 
@@ -462,18 +407,12 @@ mod tests {
     }
 
     #[test]
-    fn gamepad_defaults_start_empty_and_old_arrays_decode_empty() {
+    fn gamepad_defaults_start_empty() {
         let gamepad = super::GamepadSettings::default();
         assert!(
             gamepad.pad_ports.is_empty(),
             "no rows until a pad connects; the claim assigns Player 1"
         );
-        // Rank-indexed arrays from older files name no device: they
-        // decode to an empty table instead of failing the whole file.
-        let migrated: super::GamepadSettings =
-            serde_json::from_str(r#"{"pad_ports": [{"slot": 0}]}"#).expect("old array parses");
-        assert!(migrated.pad_ports.is_empty());
-        // Old saves lack the device flags: they migrate on.
         let migrated: super::PadPort =
             serde_json::from_str(r#"{"slot": 0}"#).expect("old save parses");
         assert!(migrated.dpad_enabled, "missing hat flag defaults on");

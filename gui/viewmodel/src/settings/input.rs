@@ -1,14 +1,13 @@
 use std::{rc::Rc, sync::Arc};
 
 use nerust_core_traits::identity::SystemId;
-use nerust_input_traits::{AttachmentId, ControllerProfile, SlotInfo, StandardButton};
+use nerust_input_traits::{AttachmentId, ControllerProfile, PadLayout, SlotInfo, StandardButton};
 use nerust_settings_core::{
     bindings::descriptors::KeyboardBindingDescriptor,
     bindings::{conflicting_keys, descriptors::keyboard_binding_sections},
     editor::{CaptureTarget, current_binding_key, current_pad_game_binding},
     i18n::{I18n, UiText},
     input::clear_multi_port_conflicts,
-    labels::PadLayout,
 };
 use nerust_system_traits::factory::CoreFactory;
 
@@ -440,17 +439,23 @@ fn project_view(state: &EditorState, factory: &dyn CoreFactory) -> InputTabView 
         .unwrap_or_else(|| Rc::new(build_topology(&assignments, slots_descs)));
     let sections = project_binding_sections(state, system_id.as_ref(), &topology, &assignments);
 
-    // Per-pad overrides live outside the keyboard sections, but the
-    // gamepad tab subscribes to this view: carry the pad tables so pad
-    // writes change the projected value and mapping rows refresh.
-    let pad_bindings = state
-        .draft
-        .shared
-        .input
-        .systems
-        .get(system_id.as_ref())
-        .map(|settings| settings.pad_bindings.clone())
-        .unwrap_or_default();
+    // Fingerprint pad overrides so pad writes change the projected
+    // value and mapping rows refresh.
+    let pad_fingerprint = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        if let Some(settings) = state.draft.shared.input.systems.get(system_id.as_ref()) {
+            for (device, entries) in settings.pad_bindings.iter() {
+                device.hash(&mut hasher);
+                for entry in entries {
+                    entry.attachment.as_str().hash(&mut hasher);
+                    entry.control.as_str().hash(&mut hasher);
+                    (entry.button as u8).hash(&mut hasher);
+                }
+            }
+        }
+        hasher.finish()
+    };
 
     // Build conflict messages — prefer cached result from validator
     let conflicts: Vec<InputConflictView> = state
@@ -471,7 +476,7 @@ fn project_view(state: &EditorState, factory: &dyn CoreFactory) -> InputTabView 
         slots,
         sections,
         conflicts,
-        pad_bindings,
+        pad_fingerprint,
     }
 }
 
@@ -553,7 +558,6 @@ mod tests {
             std::rc::Rc::new(crate::settings::NoopStoragePathValidator)
                 as std::rc::Rc<dyn crate::settings::StoragePathValidator>,
             nerust_settings_core::model::language::AppLanguage::English,
-            std::collections::BTreeMap::new(),
         )
         .unwrap();
         let input_vm = &vm.inputs()[0];
@@ -639,7 +643,6 @@ mod tests {
             std::rc::Rc::new(crate::settings::NoopStoragePathValidator)
                 as std::rc::Rc<dyn crate::settings::StoragePathValidator>,
             nerust_settings_core::model::language::AppLanguage::English,
-            std::collections::BTreeMap::new(),
         )
         .unwrap();
         let input_vm = &vm.inputs()[0];

@@ -8,10 +8,10 @@ use nerust_gui_viewmodel::settings::{
         BindingSectionView, BindingValueView, ChoiceView, GamepadTabView, GeneralView, PadPortView,
     },
 };
+use nerust_input_traits::PadLayout;
 use nerust_settings_core::{
     editor::CaptureTarget,
     i18n::{I18n, UiText},
-    labels::PadLayout,
     model::input::{DEADZONE_MAX_PERCENT, DEFAULT_DEADZONE_PERCENT},
 };
 use panechord::{Binding, Choice, Command, Keyed, Store};
@@ -920,7 +920,7 @@ fn pad_mapping_pages(
         .map(|_| ());
     for input in &inputs {
         let one = editor
-            .binding(input.view.clone(), |view| view.pad_bindings.clone(), None)
+            .binding(input.view.clone(), |view| view.pad_fingerprint, None)
             .map(|_| ());
         any = any.zip(&one).map(|_| ());
     }
@@ -1176,12 +1176,7 @@ mod tests {
     fn test_layouts(names: &[&str]) -> std::collections::BTreeMap<String, PadLayout> {
         names
             .iter()
-            .map(|name| {
-                (
-                    name.to_string(),
-                    nerust_settings_core::labels::PadLayout::Xbox,
-                )
-            })
+            .map(|name| (name.to_string(), nerust_input_traits::PadLayout::Xbox))
             .collect()
     }
     fn port_of(editor: &Rc<Editor>, device: &str) -> Option<usize> {
@@ -1449,14 +1444,11 @@ mod tests {
             shown.contains(&expected),
             "rebuilt rows show the new button"
         );
-        let recorded = editor.vm.inputs().iter().any(|input| {
-            input
-                .view
-                .get()
-                .pad_bindings
-                .values()
-                .any(|entries| !entries.is_empty())
-        });
+        let recorded = editor
+            .vm
+            .inputs()
+            .iter()
+            .any(|input| input.view.get().pad_fingerprint != 0);
         assert!(recorded, "override recorded in a machine table");
 
         fn button() -> StandardButton {
@@ -1611,7 +1603,7 @@ mod tests {
     /// printed symbols, not the fallback diamond.
     #[test]
     fn gamepad_mapping_rows_follow_connected_vendor() {
-        use nerust_settings_core::labels::{PadLayout, SONY_VENDOR_ID};
+        use nerust_input_traits::{PadLayout, SONY_VENDOR_ID};
         let (editor, _adapter, _dir) = headless_editor();
         let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
         let capture = noop_capture(&executor);
@@ -1784,7 +1776,7 @@ mod tests {
         let blocks = gamepads_blocks(&editor, &capture, &clear).get();
         let want = nerust_settings_core::labels::pad_cap(
             StandardButton::South,
-            nerust_settings_core::labels::PadLayout::Xbox,
+            nerust_input_traits::PadLayout::Xbox,
         );
         let shown: Vec<String> = blocks[0]
             .model

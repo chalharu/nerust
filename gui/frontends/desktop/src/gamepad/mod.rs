@@ -6,11 +6,9 @@ use gilrs::{
 };
 #[cfg(any(target_os = "macos", test))]
 use nerust_input_traits::CARTRIDGE_ACCEL_MAX_G;
-#[cfg(not(target_os = "macos"))]
-use nerust_input_traits::Capability;
 use nerust_input_traits::{
     DeviceEvent, GamepadAxis, GamepadEvent, GamepadMotion, MotionSource, PollSource, RumbleSink,
-    StandardButton,
+    StandardButton, TRIGGER_CAPTURE_LEVEL,
 };
 
 #[cfg(target_os = "macos")]
@@ -69,12 +67,6 @@ pub(crate) fn map_axis(axis: GilrsAxis) -> Option<GamepadAxis> {
     }
 }
 
-/// Squeeze level completing a trigger capture: a deliberate pull, well
-/// below the gameplay press band but far above the noise floor. Mirrors
-/// the Android motion-capture press level so short-travel triggers land
-/// without brushing the stick noise floor.
-pub(crate) const TRIGGER_CAPTURE_LEVEL: f32 = 0.5;
-
 /// Trigger axis to its position button for capture: axis travel is the
 /// only trigger signal the session sees (digital edges are dropped in
 /// `convert`), so capture peels squeezes here instead of waiting for a
@@ -99,40 +91,7 @@ pub(crate) struct GilrsPoller {
     vendors: std::collections::HashMap<i32, u16>,
 }
 
-/// Gilrs attachment slot: probe once, then stay live or stay parked.
-pub(crate) enum GilrsSlot {
-    Unprobed,
-    Live(Box<GilrsPoller>),
-    Dead,
-}
-
-impl GilrsSlot {
-    pub(crate) fn poller(&mut self) -> Option<&mut GilrsPoller> {
-        if matches!(self, Self::Unprobed) {
-            *self = match GilrsPoller::new() {
-                Some(poller) => Self::Live(Box::new(poller)),
-                None => Self::Dead,
-            };
-        }
-        match self {
-            Self::Live(poller) => Some(poller),
-            Self::Unprobed | Self::Dead => None,
-        }
-    }
-
-    /// Read-only poller without probing: vendor lookup never initializes
-    /// the backend on its own.
-    pub(crate) fn poller_ref(&self) -> Option<&GilrsPoller> {
-        match self {
-            Self::Live(poller) => Some(poller),
-            Self::Unprobed | Self::Dead => None,
-        }
-    }
-}
-
 impl GilrsPoller {
-    /// `None` parks the backend as absent: connect a pad and restart
-    /// to pick it up.
     pub(crate) fn new() -> Option<Self> {
         match Gilrs::new() {
             Ok(gilrs) => Some(Self {
@@ -140,7 +99,7 @@ impl GilrsPoller {
                 vendors: std::collections::HashMap::new(),
             }),
             Err(error) => {
-                log::warn!("gilrs unavailable, gamepads parked as absent: {error:?}");
+                log::warn!("gilrs unavailable: {error:?}");
                 None
             }
         }
@@ -160,20 +119,6 @@ impl GilrsPoller {
                 if let Some(vendor) = gamepad.vendor_id() {
                     self.vendors.insert(device, vendor);
                 }
-                // GUID pins the SDL mapping entry that decoded (or
-                // failed to decode) this pad's buttons below: a Switch
-                // Pro whose version byte matches no entry arrives as
-                // Unknown and drops at the vocabulary edge.
-                log::debug!(
-                    "pad connected: device={device} name={:?} vendor={:?} uuid={}",
-                    gamepad.name(),
-                    gamepad.vendor_id(),
-                    gamepad
-                        .uuid()
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>(),
-                );
                 GamepadEvent::Connected {
                     descriptor: gamepad.name().to_owned(),
                 }
@@ -190,20 +135,14 @@ impl GilrsPoller {
                 return None;
             }
             GilrsEventType::ButtonPressed(button, _) => {
-                let Some(mapped) = map_button(button) else {
-                    log::debug!("dropping unmapped pad button {button:?} on device {device}");
-                    return None;
-                };
+                let mapped = map_button(button)?;
                 GamepadEvent::Button {
                     button: mapped,
                     pressed: true,
                 }
             }
             GilrsEventType::ButtonReleased(button, _) => {
-                let Some(mapped) = map_button(button) else {
-                    log::debug!("dropping unmapped pad button {button:?} on device {device}");
-                    return None;
-                };
+                let mapped = map_button(button)?;
                 GamepadEvent::Button {
                     button: mapped,
                     pressed: false,
@@ -224,14 +163,8 @@ impl GilrsPoller {
                     value,
                 }
             }
-            GilrsEventType::ButtonChanged(_, _, _) => {
-                log::debug!("dropping non-trigger button travel on device {device}");
-                return None;
-            }
-            GilrsEventType::AxisChanged(axis, _, _) if map_axis(axis).is_none() => {
-                log::debug!("dropping unmapped pad axis {axis:?} on device {device}");
-                return None;
-            }
+            GilrsEventType::ButtonChanged(_, _, _) => return None,
+            GilrsEventType::AxisChanged(axis, _, _) if map_axis(axis).is_none() => return None,
             GilrsEventType::AxisChanged(axis, value, _) => GamepadEvent::Axis {
                 axis: map_axis(axis)?,
                 value,
@@ -263,7 +196,7 @@ pub(crate) fn motion_source() -> Box<dyn MotionSource> {
     #[cfg(target_os = "macos")]
     return Box::new(macos_motion::GcMotionSource::default());
     #[cfg(not(target_os = "macos"))]
-    return Box::new(NullBackends);
+    return Box::new(Absent);
 }
 
 /// Platform rumble sink: GameController haptics on macOS; honest
@@ -272,27 +205,24 @@ pub(crate) fn rumble_sink() -> Box<dyn RumbleSink> {
     #[cfg(target_os = "macos")]
     return Box::new(macos_rumble::GcRumbleSink::default());
     #[cfg(not(target_os = "macos"))]
-    return Box::new(NullBackends);
+    return Box::new(Absent);
 }
 
 /// Honest absence for platforms still waiting on drivers.
-#[cfg(not(target_os = "macos"))]
 #[derive(Debug, Default)]
-pub(crate) struct NullBackends;
+pub(crate) struct Absent;
 
-#[cfg(not(target_os = "macos"))]
-impl RumbleSink for NullBackends {
+impl RumbleSink for Absent {
     fn set_rumble(&mut self, _device: i32, _low: f32, _high: f32) {}
-    fn capability(&self, _device: i32) -> Capability {
-        Capability {
+    fn capability(&self, _device: i32) -> nerust_input_traits::Capability {
+        nerust_input_traits::Capability {
             rumble: false,
             motion: false,
         }
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-impl MotionSource for NullBackends {
+impl MotionSource for Absent {
     fn poll_motion(&mut self) -> Option<GamepadMotion> {
         None
     }
@@ -482,9 +412,8 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(target_os = "macos"))]
-    fn null_backends_report_absence_honestly() {
-        let mut both = NullBackends;
+    fn absent_reports_absence_honestly() {
+        let mut both = Absent;
         both.set_rumble(0, 1.0, 1.0);
         assert!(!both.capability(0).rumble);
         assert!(!both.capability(0).motion);

@@ -1,10 +1,9 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use crate::settings::catalog::FactoryCatalog;
 use crate::settings::topology_adapter::build_topology;
 use nerust_input_traits::{InputAssignments, InputPorts};
 use nerust_settings_core::bindings::{BindingIndex, conflicting_keys_indexed};
-use nerust_settings_core::labels::PadLayout;
 use nerust_settings_core::model::input::ShortcutAction;
 use nerust_settings_core::model::snapshot::SettingsSnapshot;
 use nerust_system_traits::factory::CoreFactory;
@@ -37,10 +36,6 @@ pub struct SettingsViewModel {
     pub capture: CaptureViewModel,
     pub shortcuts: ShortcutsViewModel,
     pub gamepads: GamepadViewModel,
-    /// Per-device button layouts for validation messages, keyed by device
-    /// descriptor. Frontends snapshot vendors at dialog open and push
-    /// updates on hotplug; validation reads the current map on every run.
-    pad_layouts: Rc<RefCell<std::collections::BTreeMap<String, PadLayout>>>,
     pub rumble_motion: RumbleMotionViewModel,
     systems: Vec<SystemSettingsViewModel>,
     inputs: Vec<InputSettingsViewModel>,
@@ -53,23 +48,15 @@ impl SettingsViewModel {
         supported_sample_rates: Arc<[u32]>,
         storage_validator: Rc<dyn StoragePathValidator>,
         system_fallback: nerust_settings_core::model::language::AppLanguage,
-        // Per-device button layouts for validation messages, snapshotted
-        // by the frontend at dialog open (vendors are live, not draft).
-        // Missing entries read as the default diamond.
-        pad_layouts: std::collections::BTreeMap<String, PadLayout>,
     ) -> Result<Self, super::catalog::CatalogError> {
         let catalog = FactoryCatalog::new(factories.clone())?;
 
-        // Shared with the validator closure so frontends can push
-        // hotplug updates without rebuilding the view model.
-        let pad_layouts = Rc::new(RefCell::new(pad_layouts));
-        let layouts = pad_layouts.clone();
         let editor = SettingsEditor::new(
             snapshot,
             catalog,
             supported_sample_rates,
             storage_validator,
-            move |state| validator(state, &layouts.borrow()),
+            validator,
             system_fallback,
         );
 
@@ -104,18 +91,11 @@ impl SettingsViewModel {
             capture,
             shortcuts,
             gamepads,
-            pad_layouts,
             rumble_motion,
             systems,
             inputs,
             editor,
         })
-    }
-
-    /// Replace the per-device button layouts (hotplug refresh).
-    /// Validation messages pick the new caps up on the next run.
-    pub fn set_pad_layouts(&self, layouts: std::collections::BTreeMap<String, PadLayout>) {
-        *self.pad_layouts.borrow_mut() = layouts;
     }
 
     pub fn snapshot(&self) -> SettingsSnapshot {
@@ -348,16 +328,13 @@ fn validate_factory_settings(
     }
 }
 
-fn validator(
-    state: &super::EditorState,
-    layouts: &std::collections::BTreeMap<String, PadLayout>,
-) -> super::ValidationState {
+fn validator(state: &super::EditorState) -> super::ValidationState {
     let mut issues = Vec::new();
     validate_storage_policy(state, &mut issues);
     validate_audio_settings(state, &mut issues);
     validate_notification_settings(state, &mut issues);
-    validate_pad_shortcuts(state, &mut issues, layouts);
-    validate_pad_game_bindings(state, &mut issues, layouts);
+    validate_pad_shortcuts(state, &mut issues);
+    validate_pad_game_bindings(state, &mut issues);
     validate_port_devices(state, &mut issues);
     for factory in state.catalog.all() {
         validate_factory_settings(state, factory, &mut issues);
@@ -370,11 +347,7 @@ fn validator(
 /// so the message names the rows the user must disambiguate. Same
 /// blocking semantics as keyboard key conflicts. Eight actions: a linear
 /// scan beats a map here.
-fn validate_pad_shortcuts(
-    state: &super::EditorState,
-    issues: &mut Vec<super::ValidationIssue>,
-    layouts: &std::collections::BTreeMap<String, PadLayout>,
-) {
+fn validate_pad_shortcuts(state: &super::EditorState, issues: &mut Vec<super::ValidationIssue>) {
     let descriptors = nerust_settings_core::bindings::descriptors::shortcut_descriptors();
     let label = |action: ShortcutAction| {
         descriptors
@@ -392,10 +365,6 @@ fn validate_pad_shortcuts(
             kind: super::ValidationIssueKind::PadConflict {
                 pad: pad.clone(),
                 button,
-                layout: layouts
-                    .get(pad.as_str())
-                    .copied()
-                    .unwrap_or(PadLayout::Xbox),
                 labels: names.iter().map(ToString::to_string).collect(),
             },
         });
@@ -409,11 +378,9 @@ fn validate_pad_shortcuts(
 fn validate_pad_game_bindings(
     state: &super::EditorState,
     issues: &mut Vec<super::ValidationIssue>,
-    layouts: &std::collections::BTreeMap<String, PadLayout>,
 ) {
     for (system, settings) in state.draft.shared.input.systems.iter() {
         for (pad, entries) in settings.pad_bindings.iter() {
-            let layout = layouts.get(pad).copied().unwrap_or(PadLayout::Xbox);
             for (button, controls) in
                 nerust_settings_core::model::input::pad_game_binding_conflicts(entries)
             {
@@ -426,7 +393,6 @@ fn validate_pad_game_bindings(
                     kind: super::ValidationIssueKind::PadConflict {
                         pad: pad.clone(),
                         button,
-                        layout,
                         labels: vec![format!("{}: {}", system, names.join(", "))],
                     },
                 });
@@ -476,7 +442,6 @@ mod tests {
                 Arc::new([]),
                 Rc::new(crate::settings::NoopStoragePathValidator),
                 nerust_settings_core::model::language::AppLanguage::English,
-                std::collections::BTreeMap::new(),
             )
             .unwrap()
         };
@@ -538,7 +503,7 @@ mod tests {
             supported_sample_rates,
             Rc::new(crate::settings::NoopStoragePathValidator)
                 as Rc<dyn crate::settings::StoragePathValidator>,
-            |state| validator(state, &std::collections::BTreeMap::new()),
+            validator,
             nerust_settings_core::model::language::AppLanguage::English,
         );
 

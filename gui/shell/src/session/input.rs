@@ -5,7 +5,7 @@ use nerust_input_traits::{
     GamepadEvent, GamepadMotion, InputValue, Key, PadGuid, SourceButtonId, SourceId,
     StandardButton, apply_deadzone,
 };
-use nerust_settings_core::model::input::{DEFAULT_DEADZONE_PERCENT, ShortcutAction};
+use nerust_settings_core::model::input::ShortcutAction;
 
 use crate::session::{KeyboardShortcut, SessionHandle, field_press::FieldSource};
 
@@ -211,13 +211,17 @@ impl SessionHandle {
     /// parked pad and let one player drive another. Live-only, so an
     /// offline device row can never swallow live keys.
     pub fn primary_pad_source(&self) -> Option<SourceId> {
-        let live: std::collections::HashSet<PadGuid> =
-            self.input.pads.device_ids.values().copied().collect();
         self.input
             .pads
             .order
             .iter()
-            .filter(|guid| live.contains(*guid))
+            .filter(|guid| {
+                self.input
+                    .pads
+                    .device_ids
+                    .values()
+                    .any(|live| live == *guid)
+            })
             .find(|guid| self.input.slot_for_guid(**guid).is_some())
             .map(|guid| SourceId::Pad(*guid))
     }
@@ -257,15 +261,14 @@ impl SessionHandle {
     /// (re-park it if that was deliberate). Failures only warn: the
     /// connect itself already registered above.
     fn settle_device_slot(&mut self, descriptor: &str, guid: PadGuid) {
-        // Live slots, read from the committed snapshot: the claim below
-        // edits a clone, so the read must not see it.
-        let live_slots: std::collections::HashSet<usize> = self
+        let live_slots: Vec<usize> = self
             .input
             .pads
             .device_ids
             .values()
-            .filter_map(|live| {
-                let device = self.input.pads.descriptors.get(live)?;
+            .filter(|live| **live != guid)
+            .filter_map(|live| self.input.pads.descriptors.get(live))
+            .filter_map(|device| {
                 self.settings
                     .snapshot
                     .shared
@@ -280,31 +283,11 @@ impl SessionHandle {
         let gamepad = &mut next.shared.input.gamepad;
         let is_new = !gamepad.pad_ports.contains_key(descriptor);
         let row = gamepad.pad_ports.entry(descriptor.to_string()).or_default();
-        // Yield first: a slotted row pointing at another live pad's slot
-        // parks, so two live pads never drive one player.
         if let Some(slot) = row.slot
             && live_slots.contains(&slot)
-            && self
-                .input
-                .pads
-                .device_ids
-                .values()
-                .filter(|live| **live != guid)
-                .filter_map(|live| self.input.pads.descriptors.get(live))
-                .filter_map(|device| {
-                    self.settings
-                        .snapshot
-                        .shared
-                        .input
-                        .gamepad
-                        .pad_ports
-                        .get(device)
-                })
-                .any(|port| port.slot == Some(slot))
         {
             row.slot = None;
         }
-        // Then claim: a parked row takes the lowest live-free slot.
         if row.slot.is_none()
             && let Some(free) = [0, 1].into_iter().find(|slot| !live_slots.contains(slot))
         {
@@ -329,9 +312,7 @@ impl SessionHandle {
         }
     }
 
-    /// Boot-order descriptors for the settings vault: the live dialog
-    /// and the vault sort key off this, so display order never shuffles
-    /// under a reconnect cycle.
+    /// All known descriptors in boot order, for the vault mirror.
     pub fn pad_descriptors(&self) -> Vec<String> {
         self.input
             .pads
@@ -603,19 +584,16 @@ impl SessionHandle {
             SourceId::Pad(guid) => Some(guid),
             _ => None,
         };
-        let slot = guid.and_then(|guid| self.input.slot_for_guid(guid))?;
-        let deadzone = guid
-            .and_then(|guid| self.input.pad_deadzone.get(&guid).copied())
-            .unwrap_or(f32::from(DEFAULT_DEADZONE_PERCENT) / 100.0);
+        let row = guid
+            .map(|guid| self.input.pad_row(guid))
+            .unwrap_or_default();
+        let slot = row.slot?;
         // A switched-off stick reads neutral: neither its axis nor its
         // substitutes drive anything. Neutral (not skip) also releases a
         // substitute held before the switch, so nothing strands.
-        let stick = guid
-            .and_then(|guid| self.input.pad_stick.get(&guid).copied())
-            .unwrap_or([true; 2]);
         let parked = match axis {
-            GamepadAxis::LeftStickX | GamepadAxis::LeftStickY => !stick[0],
-            GamepadAxis::RightStickX | GamepadAxis::RightStickY => !stick[1],
+            GamepadAxis::LeftStickX | GamepadAxis::LeftStickY => !row.sticks[0],
+            GamepadAxis::RightStickX | GamepadAxis::RightStickY => !row.sticks[1],
             GamepadAxis::LeftTrigger | GamepadAxis::RightTrigger => false,
         };
         // The leading clamp keeps `apply_deadzone` in `[-1, 1]` by
@@ -623,7 +601,7 @@ impl SessionHandle {
         let value = if parked {
             0.0
         } else {
-            apply_deadzone(value.clamp(-1.0, 1.0), deadzone)
+            apply_deadzone(value.clamp(-1.0, 1.0), row.deadzone)
         };
         self.input.analogs.insert((source, axis), value);
         self.sync_axis_substitute(source, axis, value, guid, Some(slot));
@@ -657,14 +635,6 @@ impl SessionHandle {
         };
         if want == held {
             return None;
-        }
-        // Edge log for trigger-assigned shortcuts (pause chatter hunts):
-        // post-deadzone value with the press/release band decision, so a
-        // capture pinpoints whether a second fire rode a real re-crossing.
-        if log::log_enabled!(log::Level::Debug) {
-            log::debug!(
-                "trigger edge: {source:?} {axis:?} value={value:.3} held={held} want={want}"
-            );
         }
         self.handle_source_button(source, SourceButtonId::Pad(button), want)
     }
@@ -847,7 +817,7 @@ impl SessionHandle {
                     | StandardButton::DpadLeft
                     | StandardButton::DpadRight
             )
-            && pad_guid.is_some_and(|guid| self.input.pad_hat.get(&guid) == Some(&false))
+            && pad_guid.is_some_and(|guid| !self.input.pad_row(guid).hat)
         {
             return;
         }

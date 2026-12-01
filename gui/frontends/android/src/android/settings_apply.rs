@@ -82,7 +82,7 @@ impl super::AndroidFrontend {
         let system_locale = bridge::with_settings(|state| state.system_locale);
         let (gamepads, pad_order) =
             bridge::with_settings(|state| (state.gamepads.clone(), state.pad_order.clone()));
-        match settings::finish_snapshot(&next, system_locale, &gamepads, &pad_order) {
+        match settings::finish_snapshot(&next, system_locale) {
             Ok(validated) => {
                 // The drawer and every Android string follow the saved
                 // choice: push the validated language, never a rejected

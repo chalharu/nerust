@@ -13,7 +13,7 @@
 
 use nerust_gui_runtime::settings::SettingsSnapshot;
 use nerust_gui_viewmodel::settings::SettingsViewModel;
-use nerust_settings_core::{editor::CaptureTarget, i18n::UiText, model::input::DEADZONE_STEPS};
+use nerust_settings_core::{editor::CaptureTarget, i18n::UiText};
 
 use super::wire::{
     GamepadInfo, PLAYER_PORTS, RowWire, SectionWire, button_row, capture_row, encode_target,
@@ -54,9 +54,8 @@ pub(super) fn build_pad_sections(
     let mut out = Vec::with_capacity(devices.len());
     for device in devices {
         let live = live_for_device(gamepads, &device);
-        let layout = nerust_settings_core::labels::PadLayout::for_vendor(
-            live.and_then(|info| info.vendor_id),
-        );
+        let layout =
+            nerust_input_traits::PadLayout::for_vendor(live.and_then(|info| info.vendor_id));
         out.push(pad_device_section(
             vm,
             snapshot,
@@ -79,7 +78,7 @@ fn pad_device_section(
     i18n: I18n,
     device: &str,
     live_name: Option<String>,
-    layout: nerust_settings_core::labels::PadLayout,
+    layout: nerust_input_traits::PadLayout,
 ) -> SectionWire {
     // Disconnected devices keep every row except mapping captures (nothing
     // to press); their edits persist and restore on reconnect.
@@ -92,7 +91,7 @@ fn pad_device_section(
     // this pad can never drive, and edits there land overrides
     // that gameplay parks, so they only mislead.
     let slot = port.and_then(|pad| pad.slot);
-    let name = live_name.unwrap_or_else(|| device.to_string());
+    let name = live_name.unwrap_or_else(|| i18n.text(UiText::GamepadDevice).to_string());
     // Assignment readout: the player this pad drives plus the pad's
     // own name. No drill-down: the Devices gear is the single path
     // into pad screens, so the graph stays a tree and the Kotlin
@@ -125,9 +124,9 @@ fn pad_device_section(
                 nerust_settings_core::model::input::DEFAULT_DEADZONE_PERCENT,
                 |pad| pad.deadzone_percent,
             )),
-            i64::from(DEADZONE_STEPS[1] - DEADZONE_STEPS[0]),
-            i64::from(DEADZONE_STEPS[0]),
-            i64::from(DEADZONE_STEPS[DEADZONE_STEPS.len() - 1]),
+            5,
+            0,
+            i64::from(nerust_settings_core::model::input::DEADZONE_MAX_PERCENT),
             "%".to_string(),
         ),
         toggle_row(
@@ -192,7 +191,7 @@ fn pad_system_rows(
     pad_id: &str,
     device: &str,
     slot: usize,
-    layout: nerust_settings_core::labels::PadLayout,
+    layout: nerust_input_traits::PadLayout,
 ) -> Vec<RowWire> {
     use nerust_gui_viewmodel::settings::dto::BindingValueView;
     let view = input.view.get();

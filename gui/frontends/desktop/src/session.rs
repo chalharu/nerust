@@ -24,9 +24,9 @@ pub struct SessionAdapter {
     pressed_keys: HashSet<nerust_input_traits::Key>,
     audio: Arc<AudioBackendRegistry>,
     osd: nerust_gui_shell::session::osd::OsdManager,
-    /// Frame-polled gilrs slot (evdev / WGI / IOHID behind one
-    /// vocabulary). Probes once, then stays live or stays parked.
-    gamepads: gamepad::GilrsSlot,
+    /// Frame-polled gilrs reader, lazily created and retried.
+    /// `None` until the first successful probe; failures retry.
+    gamepads: Option<gamepad::GilrsPoller>,
     /// Rumble sink and motion producer for the peripheral tick. macOS
     /// motion and rumble are live (GameController profile + haptics);
     /// other platforms report honest absence until their drivers land.
@@ -82,29 +82,17 @@ impl SessionAdapter {
     /// sees vendors; the join happens here, at the presentation edge.
     pub(crate) fn pad_layouts(
         &self,
-    ) -> std::collections::BTreeMap<String, nerust_settings_core::labels::PadLayout> {
-        use nerust_settings_core::labels::PadLayout;
+    ) -> std::collections::BTreeMap<String, nerust_input_traits::PadLayout> {
+        use nerust_input_traits::PadLayout;
         let live = self.session.live_pads();
-        let vendors: std::collections::HashMap<String, Option<u16>> = self
-            .gamepads
-            .poller_ref()
-            .map(|poller| {
-                live.iter()
-                    .map(|device| {
-                        (
-                            device.clone(),
-                            self.session
-                                .pad_device_for_descriptor(device)
-                                .and_then(|device| poller.vendor_for(device)),
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         live.into_iter()
             .map(|device| {
-                let layout = PadLayout::for_vendor(vendors.get(&device).copied().flatten());
-                (device, layout)
+                let vendor = self.gamepads.as_ref().and_then(|poller| {
+                    self.session
+                        .pad_device_for_descriptor(&device)
+                        .and_then(|id| poller.vendor_for(id))
+                });
+                (device, PadLayout::for_vendor(vendor))
             })
             .collect()
     }
@@ -236,7 +224,7 @@ impl SessionAdapter {
             pressed_keys: HashSet::new(),
             audio,
             osd: nerust_gui_shell::session::osd::OsdManager::new(),
-            gamepads: gamepad::GilrsSlot::Unprobed,
+            gamepads: gamepad::GilrsPoller::new(),
             rumble_sink: gamepad::rumble_sink(),
             motion_source: gamepad::motion_source(),
             rumble_edge: gamepad::RumbleEdge::default(),
@@ -258,9 +246,12 @@ impl SessionAdapter {
         &mut self,
         capture_armed: bool,
     ) -> (Option<StandardButton>, Vec<KeyboardShortcut>) {
+        if self.gamepads.is_none() {
+            self.gamepads = gamepad::GilrsPoller::new();
+        }
         let mut captured = None;
         let mut cuts = Vec::new();
-        if let Some(poller) = self.gamepads.poller() {
+        if let Some(poller) = self.gamepads.as_mut() {
             for event in poller.poll() {
                 if capture_armed && captured.is_none() {
                     // Button presses complete at the edge; trigger pulls

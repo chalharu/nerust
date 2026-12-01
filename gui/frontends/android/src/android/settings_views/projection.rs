@@ -45,13 +45,36 @@ pub(crate) struct Projection<'a> {
 /// Text resolves in the display language; the view model only carries kinds.
 /// Owned here (sole caller is `project_payload` below), so transport stays
 /// free of the view-model dependency.
-pub(super) fn draft_issues(vm: &SettingsViewModel, i18n: I18n) -> Vec<String> {
+pub(super) fn draft_issues(
+    vm: &SettingsViewModel,
+    i18n: I18n,
+    gamepads: &[GamepadInfo],
+) -> Vec<String> {
+    use nerust_gui_viewmodel::settings::ValidationIssueKind;
     match vm.finish() {
         Ok(_) => Vec::new(),
         Err(state) => state
             .issues
             .iter()
-            .map(|issue| issue.message(i18n.language()))
+            .map(|issue| match &issue.kind {
+                ValidationIssueKind::PadConflict {
+                    pad,
+                    button,
+                    labels,
+                } => {
+                    let vendor = gamepads
+                        .iter()
+                        .find(|info| super::wire::bare_member(&info.member) == *pad)
+                        .and_then(|info| info.vendor_id);
+                    let layout = nerust_input_traits::PadLayout::for_vendor(vendor);
+                    format!(
+                        "{pad}: {}: {}",
+                        nerust_settings_core::labels::pad_cap(*button, layout),
+                        labels.join(", ")
+                    )
+                }
+                _ => issue.message(i18n.language()),
+            })
             .collect(),
     }
 }
@@ -68,7 +91,7 @@ pub(super) fn project_payload(
     ViewPayload {
         schema_version: SETTINGS_SCHEMA_VERSION,
         sections: build_sections(vm, snapshot, truth),
-        issues: draft_issues(vm, truth.i18n),
+        issues: draft_issues(vm, truth.i18n, truth.gamepads),
         capture: capture.as_ref().map(|(target, prompt)| CaptureWire {
             target: encode_target(target),
             prompt: prompt.clone(),
@@ -84,7 +107,7 @@ pub(super) fn project_fresh(
     capture: &CaptureSlot,
     truth: Projection,
 ) -> Result<ViewPayload, String> {
-    let vm = build_vm(snapshot, deps, truth.i18n, truth.gamepads, truth.pad_order)?;
+    let vm = build_vm(snapshot, deps, truth.i18n)?;
     Ok(project_payload(&vm, snapshot, capture, truth))
 }
 
@@ -767,7 +790,7 @@ fn shortcuts_section(
     // lands in that pad's column; Clear clears only that row's column.
     for info in gamepads {
         let device = bare_member(&info.member);
-        let layout = nerust_settings_core::labels::PadLayout::for_vendor(info.vendor_id);
+        let layout = nerust_input_traits::PadLayout::for_vendor(info.vendor_id);
         rows.push(header_row(format!(
             "{} ({})",
             i18n.text(UiText::GamepadDevice),
@@ -818,7 +841,7 @@ fn shortcut_binding_text(
     snapshot: &SettingsSnapshot,
     target: &CaptureTarget,
     i18n: I18n,
-    layout: Option<nerust_settings_core::labels::PadLayout>,
+    layout: Option<nerust_input_traits::PadLayout>,
 ) -> String {
     let label = match layout {
         Some(layout) => nerust_settings_core::editor::current_pad_binding(snapshot, target)

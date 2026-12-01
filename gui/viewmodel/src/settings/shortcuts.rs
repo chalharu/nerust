@@ -1,8 +1,9 @@
+use nerust_input_traits::PadLayout;
 use nerust_settings_core::{
     bindings::descriptors::{ShortcutDescriptor, shortcut_descriptors},
     editor::CaptureTarget,
     i18n::{I18n, UiText},
-    labels::{PadLayout, pad_cap},
+    labels::pad_cap,
     model::{input::ShortcutAction, language::AppLanguage},
 };
 
@@ -124,20 +125,7 @@ impl ShortcutsViewModel {
     /// own `PadShortcut` target, so pads never overwrite each other.
     pub fn pad_rows(&self, device: &str, layout: PadLayout) -> Vec<BindingRowView> {
         let current = self.editor.current();
-        let state = PadShortcutsState {
-            language: super::state::display_i18n(&current).language(),
-            capture_target: current.capture_target.clone(),
-            bindings: current
-                .draft
-                .shared
-                .input
-                .shortcuts
-                .keyboard
-                .iter()
-                .map(|binding| (binding.action, binding.pads.clone()))
-                .collect(),
-        };
-        Self::pad_section_rows(&state, device, layout)
+        Self::pad_section_rows(&project_pad_state(&current), device, layout)
     }
 }
 
@@ -231,7 +219,7 @@ mod tests {
         // not a mirror.
         let rows = vm
             .shortcuts
-            .pad_rows("pad-a", nerust_settings_core::labels::PadLayout::Xbox);
+            .pad_rows("pad-a", nerust_input_traits::PadLayout::Xbox);
         let pause = rows
             .iter()
             .find(|row| {
@@ -249,7 +237,7 @@ mod tests {
         );
         let other = vm
             .shortcuts
-            .pad_rows("pad-b", nerust_settings_core::labels::PadLayout::Xbox);
+            .pad_rows("pad-b", nerust_input_traits::PadLayout::Xbox);
         let pause = other
             .iter()
             .find(|row| {
@@ -280,7 +268,7 @@ mod tests {
             .unwrap();
         let rows = vm
             .shortcuts
-            .pad_rows("pad-a", nerust_settings_core::labels::PadLayout::Xbox);
+            .pad_rows("pad-a", nerust_input_traits::PadLayout::Xbox);
         assert!(
             rows.iter()
                 .any(|row| matches!(&row.value, BindingValueView::Unbound(_))),
