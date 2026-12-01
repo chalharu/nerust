@@ -115,6 +115,7 @@ mod tests {
                 device: 7,
                 event: GamepadEvent::Connected {
                     descriptor: "pad:a".to_string(),
+                    name: None,
                 },
             },
             DeviceEvent {

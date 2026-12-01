@@ -151,11 +151,16 @@ pub struct PadGuid(pub [u8; 16]);
 /// hidraw) and push edges (Android JNI) construct the same enum, so the
 /// session owns exactly one entry point per direction.
 /// No serde: session-internal events, never wire DTOs (the workspace
-/// serde lacks `alloc`, and `Connected` carries an owned descriptor).
+/// serde lacks `alloc`, and `Connected` carries owned strings).
 #[derive(Debug, Clone, PartialEq)]
 pub enum GamepadEvent {
     Connected {
+        /// Stable identity key: UUID-hex (or legacy name) on desktop,
+        /// Kotlin descriptor on Android. Suffixed per unit on collisions.
         descriptor: String,
+        /// Human-readable display name for settings rows. `None` when the
+        /// producer has none handy (Android resolves names separately).
+        name: Option<String>,
     },
     Disconnected,
     Button {
