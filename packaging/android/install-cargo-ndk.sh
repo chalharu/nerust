@@ -62,7 +62,14 @@ verify_sha256() {
 
 mkdir -p "${INSTALL_DIR}"
 
-curl --fail --location --silent --show-error --proto =https "${url}" -o "${tmp_dir}/${archive}"
+# The release host intermittently fails downloads with transient
+# proxy/CDN errors (e.g. HTTP 618), failing the whole CI job. Retry
+# inside curl so all four workflow call sites share the policy:
+# --retry alone skips most HTTP errors, hence --retry-all-errors.
+# Exhausted retries still fail loudly under `set -e`.
+curl --fail --location --silent --show-error --proto =https \
+    --retry 5 --retry-delay 5 --retry-max-time 180 --retry-all-errors \
+    "${url}" -o "${tmp_dir}/${archive}"
 verify_sha256
 tar -xzf "${tmp_dir}/${archive}" -C "${tmp_dir}"
 
