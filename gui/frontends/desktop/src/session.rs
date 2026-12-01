@@ -16,6 +16,21 @@ use nerust_input_traits::{GamepadEvent, MotionSource, PollSource, RumbleSink, St
 use nerust_render_traits::{FrameBuffer, VideoRenderProfile};
 use nerust_system_traits::factory::load::{DynSystemLoadOptions, MediaObject, ResolvedLoadRequest};
 
+/// First-press button completing an armed pad capture. Button presses
+/// complete at the edge; trigger pulls have no digital edge (dropped in
+/// `convert`), so a deliberate squeeze completes from axis travel.
+/// Shared by the gilrs and GameController batches.
+fn peel_capture_button(event: &GamepadEvent) -> Option<StandardButton> {
+    match event {
+        GamepadEvent::Button {
+            button,
+            pressed: true,
+        } => Some(*button),
+        GamepadEvent::Axis { axis, value } => gamepad::trigger_capture_button(*axis, *value),
+        _ => None,
+    }
+}
+
 pub struct SessionAdapter {
     session: SessionHandle,
     media_revision: u64,
@@ -34,6 +49,10 @@ pub struct SessionAdapter {
     motion_source: Box<dyn MotionSource>,
     /// Edge state for the console-global rumble fan-out.
     rumble_edge: gamepad::RumbleEdge,
+    /// macOS GameController input gap-filler state (edge detection per
+    /// controller). Other platforms have no gap to fill.
+    #[cfg(target_os = "macos")]
+    gc_pads: gamepad::GcPadPoller,
 }
 
 impl SessionAdapter {
@@ -228,6 +247,8 @@ impl SessionAdapter {
             rumble_sink: gamepad::rumble_sink(),
             motion_source: gamepad::motion_source(),
             rumble_edge: gamepad::RumbleEdge::default(),
+            #[cfg(target_os = "macos")]
+            gc_pads: gamepad::GcPadPoller::default(),
         })
     }
 
@@ -257,27 +278,44 @@ impl SessionAdapter {
         let mut cuts = Vec::new();
         if let Some(poller) = self.gamepads.as_mut() {
             for event in poller.poll() {
-                if capture_armed && captured.is_none() {
-                    // Button presses complete at the edge; trigger pulls
-                    // have no digital edge (dropped in `convert`), so a
-                    // deliberate squeeze completes from axis travel.
-                    let button = match &event.event {
-                        GamepadEvent::Button {
-                            button,
-                            pressed: true,
-                        } => Some(*button),
-                        GamepadEvent::Axis { axis, value } => {
-                            gamepad::trigger_capture_button(*axis, *value)
-                        }
-                        _ => None,
-                    };
-                    if let Some(button) = button {
-                        captured = Some(button);
-                        continue;
-                    }
+                if capture_armed
+                    && captured.is_none()
+                    && let Some(button) = peel_capture_button(&event.event)
+                {
+                    captured = Some(button);
+                    continue;
                 }
                 if let Some(cut) = self.session.apply_gamepad_event(event.device, event.event) {
                     cuts.push(cut);
+                }
+            }
+        }
+        // macOS GameController gap-fill: pads gilrs hears nothing from
+        // still drive through here. Batches pair with live gilrs pads by
+        // order, and only when both sides agree on the count — anything
+        // else stays silent for the frame instead of risking the wrong
+        // player. Capture peels the same way as the gilrs batch above.
+        #[cfg(target_os = "macos")]
+        {
+            let gc_batches = self.gc_pads.poll();
+            let live = self.session.live_pads();
+            if gc_batches.len() == live.len() {
+                for (batch, descriptor) in gc_batches.into_iter().zip(live) {
+                    let Some(device) = self.session.pad_device_for_descriptor(&descriptor) else {
+                        continue;
+                    };
+                    for event in batch {
+                        if capture_armed
+                            && captured.is_none()
+                            && let Some(button) = peel_capture_button(&event)
+                        {
+                            captured = Some(button);
+                            continue;
+                        }
+                        if let Some(cut) = self.session.apply_gamepad_event(device, event) {
+                            cuts.push(cut);
+                        }
+                    }
                 }
             }
         }

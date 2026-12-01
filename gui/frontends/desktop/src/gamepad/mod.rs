@@ -6,6 +6,8 @@ use gilrs::{
 };
 #[cfg(any(target_os = "macos", test))]
 use nerust_input_traits::CARTRIDGE_ACCEL_MAX_G;
+#[cfg(any(target_os = "macos", test))]
+use nerust_input_traits::PadLayout;
 use nerust_input_traits::{
     DeviceEvent, GamepadAxis, GamepadEvent, GamepadMotion, MotionSource, PollSource, RumbleSink,
     StandardButton, TRIGGER_CAPTURE_LEVEL,
@@ -18,7 +20,12 @@ mod macos_gesture;
 #[cfg(target_os = "macos")]
 mod macos_motion;
 #[cfg(target_os = "macos")]
+mod macos_pad;
+#[cfg(target_os = "macos")]
 mod macos_rumble;
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos_pad::GcPadPoller;
 
 /// Analog trigger pulls surface only as axis travel: digital trigger
 /// edges never reach the session, which owns the single hysteresis edge.
@@ -69,6 +76,89 @@ pub(crate) fn map_axis(axis: GilrsAxis) -> Option<GamepadAxis> {
         GilrsAxis::LeftZ => Some(GamepadAxis::LeftTrigger),
         GilrsAxis::RightZ => Some(GamepadAxis::RightTrigger),
         GilrsAxis::DPadX | GilrsAxis::DPadY | GilrsAxis::Unknown => None,
+    }
+}
+
+/// Labeled GameController button, as the GameController framework
+/// reports it. Our vocabulary is positional (South is the bottom face
+/// button on every pad); `map_gc_button` transposes Nintendo labels.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GcButton {
+    A,
+    B,
+    X,
+    Y,
+    LB,
+    RB,
+    L3,
+    R3,
+    Menu,
+    Options,
+    Home,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Positional button for one labeled GameController button. Nintendo
+/// pads transpose (their labeled A sits east, B south); Sony, Xbox and
+/// unknown makers keep the GameController positions, matching the
+/// gilrs/SDL path so per-device bindings stay portable across backends.
+/// Pure so the transpose stays pinned without Apple hardware.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn map_gc_button(button: GcButton, layout: PadLayout) -> StandardButton {
+    use GcButton as G;
+    use StandardButton as S;
+    match button {
+        G::A => match layout {
+            PadLayout::Nintendo => S::East,
+            _ => S::South,
+        },
+        G::B => match layout {
+            PadLayout::Nintendo => S::South,
+            _ => S::East,
+        },
+        G::X => match layout {
+            PadLayout::Nintendo => S::North,
+            _ => S::West,
+        },
+        G::Y => match layout {
+            PadLayout::Nintendo => S::West,
+            _ => S::North,
+        },
+        G::LB => S::LeftShoulder,
+        G::RB => S::RightShoulder,
+        G::L3 => S::LeftStick,
+        G::R3 => S::RightStick,
+        G::Menu => S::Start,
+        G::Options => S::Back,
+        G::Home => S::Guide,
+        G::Up => S::DpadUp,
+        G::Down => S::DpadDown,
+        G::Left => S::DpadLeft,
+        G::Right => S::DpadRight,
+    }
+}
+
+/// Naming diamond for a GameController vendor string. GameController
+/// exposes no USB VID, only `vendorName`, so this matches the maker
+/// name; unknown makers fall back to Xbox like `PadLayout::for_vendor`.
+/// Pure so the fallback stays pinned without Apple hardware.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn gc_layout_for_vendor_name(name: &str) -> PadLayout {
+    let lower = name.to_lowercase();
+    if lower.contains("nintendo") {
+        PadLayout::Nintendo
+    } else if lower.contains("sony")
+        || lower.contains("dualsense")
+        || lower.contains("dualshock")
+        || lower.contains("playstation")
+    {
+        PadLayout::Sony
+    } else {
+        PadLayout::Xbox
     }
 }
 
@@ -435,6 +525,88 @@ mod tests {
         for (axis, expected) in axes {
             assert_eq!(map_axis(axis), expected, "{axis:?}");
         }
+    }
+
+    #[test]
+    fn gc_buttons_cover_the_standard_pad() {
+        // Every labeled button resolves; only the A/B/X/Y diamond
+        // transposes per vendor. Identity elsewhere keeps bindings
+        // portable with the gilrs/SDL path.
+        use GcButton as G;
+        use StandardButton as S;
+        let nintendo = [
+            (G::A, S::East),
+            (G::B, S::South),
+            (G::X, S::North),
+            (G::Y, S::West),
+        ];
+        let xbox = [
+            (G::A, S::South),
+            (G::B, S::East),
+            (G::X, S::West),
+            (G::Y, S::North),
+        ];
+        for (button, expected) in nintendo {
+            assert_eq!(
+                map_gc_button(button, PadLayout::Nintendo),
+                expected,
+                "{button:?} nintendo"
+            );
+        }
+        for layout in [PadLayout::Xbox, PadLayout::Sony] {
+            for (button, expected) in xbox {
+                assert_eq!(
+                    map_gc_button(button, layout),
+                    expected,
+                    "{button:?} {layout:?}"
+                );
+            }
+            // Sony keeps positions (glyphs differ, positions do not).
+            assert_eq!(map_gc_button(G::A, layout), S::South);
+        }
+        for (button, expected) in [
+            (G::LB, S::LeftShoulder),
+            (G::RB, S::RightShoulder),
+            (G::L3, S::LeftStick),
+            (G::R3, S::RightStick),
+            (G::Menu, S::Start),
+            (G::Options, S::Back),
+            (G::Home, S::Guide),
+            (G::Up, S::DpadUp),
+            (G::Down, S::DpadDown),
+            (G::Left, S::DpadLeft),
+            (G::Right, S::DpadRight),
+        ] {
+            for layout in [PadLayout::Xbox, PadLayout::Nintendo, PadLayout::Sony] {
+                assert_eq!(
+                    map_gc_button(button, layout),
+                    expected,
+                    "{button:?} {layout:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gc_layout_matches_maker_names_with_xbox_fallback() {
+        assert_eq!(
+            gc_layout_for_vendor_name("Nintendo Switch Pro Controller"),
+            PadLayout::Nintendo
+        );
+        assert_eq!(
+            gc_layout_for_vendor_name("DualSense Wireless Controller"),
+            PadLayout::Sony
+        );
+        assert_eq!(
+            gc_layout_for_vendor_name("DUALSHOCK®4 wireless controller"),
+            PadLayout::Sony
+        );
+        assert_eq!(
+            gc_layout_for_vendor_name("Xbox Wireless Controller"),
+            PadLayout::Xbox
+        );
+        assert_eq!(gc_layout_for_vendor_name("8BitDo Pro 2"), PadLayout::Xbox);
+        assert_eq!(gc_layout_for_vendor_name(""), PadLayout::Xbox);
     }
 
     #[test]
