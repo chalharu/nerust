@@ -67,8 +67,17 @@ pub(super) fn draft_issues(
                         .find(|info| super::wire::bare_member(&info.member) == *pad)
                         .and_then(|info| info.vendor_id);
                     let layout = nerust_input_traits::PadLayout::for_vendor(vendor);
+                    let name = vm
+                        .snapshot()
+                        .shared
+                        .input
+                        .gamepad
+                        .pad_names
+                        .get(pad)
+                        .cloned()
+                        .unwrap_or_else(|| pad.clone());
                     format!(
-                        "{pad}: {}: {}",
+                        "{name}: {}: {}",
                         nerust_settings_core::labels::pad_cap(*button, layout),
                         labels.join(", ")
                     )

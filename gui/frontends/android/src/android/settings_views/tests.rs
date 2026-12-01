@@ -3763,6 +3763,66 @@ fn double_mapping_surfaces_issue_in_the_capture_payload() {
 }
 
 #[test]
+fn pad_conflict_names_resolve_through_the_vault() {
+    // UUID-hex keys never leak into messages: the vault display name
+    // resolves at format time, unknown devices fall back to the key.
+    let (mut snapshot, _) = test_payload();
+    assign_pad_a(&mut snapshot);
+    snapshot
+        .shared
+        .input
+        .gamepad
+        .pad_names
+        .insert("a".to_string(), "Pad A Display".to_string());
+    let pads = two_pads();
+    let payload = pad_payload(&snapshot, &pads);
+    let keys: Vec<String> = payload
+        .sections
+        .iter()
+        .find(|section| section.id == "pad.a")
+        .expect("pad.a screen exists")
+        .rows
+        .iter()
+        .filter(|row| row.kind == RowKind::Capture)
+        .take(2)
+        .map(|row| row.key.clone())
+        .collect();
+    let mut second_out = None;
+    for (n, key) in keys.iter().enumerate() {
+        let mut capture: CaptureSlot = None;
+        set_with_pads_capture(&mut snapshot, &pads, &mut capture, key);
+        let (out, _) = with_test_deps(|| {
+            apply_hardware_key(
+                96,
+                Some("a"),
+                true,
+                &mut snapshot,
+                &mut capture,
+                Projection {
+                    keyboards: &test_keyboards(),
+                    touch_capable: true,
+                    gamepads: &pads,
+                    pad_order: &order_of(&pads),
+                    i18n: sys_display(AppLanguage::SystemDefault),
+                },
+            )
+            .expect("pad capture applies")
+        });
+        if n == 1 {
+            second_out = out;
+        }
+    }
+    let out = second_out.expect("second capture projects");
+    assert!(
+        out.issues
+            .iter()
+            .any(|issue| issue.starts_with("Pad A Display:")),
+        "issue names the vault display name, not the key: {:?}",
+        out.issues
+    );
+}
+
+#[test]
 fn pad_capture_prompt_stays_minimal() {
     let (mut snapshot, _) = test_payload();
     assign_pad_a(&mut snapshot);

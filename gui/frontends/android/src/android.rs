@@ -669,9 +669,13 @@ impl AndroidFrontend {
                 } => {
                     // Same single entry as buttons and axes: identity
                     // resolves in the session, not at this edge.
-                    self.core
-                        .session
-                        .apply_gamepad_event(device_id, GamepadEvent::Connected { descriptor });
+                    self.core.session.apply_gamepad_event(
+                        device_id,
+                        GamepadEvent::Connected {
+                            descriptor,
+                            name: None,
+                        },
+                    );
                     // Mirror the session order into the vault and re-sort
                     // the display list: a scan that raced ahead of this
                     // event stays sorted by the last mirror until now.
