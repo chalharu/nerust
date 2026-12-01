@@ -19,3 +19,16 @@ pub(crate) fn first_controller<T>(mut pick: impl FnMut(&GCController) -> Option<
         None
     }
 }
+
+/// Run `apply` over every connected controller. Hotplug-safe by
+/// re-enumeration: callers needing per-device setup re-apply every
+/// frame instead of tracking connects.
+pub(crate) fn for_each_controller(mut apply: impl FnMut(&GCController)) {
+    // SAFETY: same snapshot discipline as [`first_controller`].
+    unsafe {
+        let controllers = GCController::controllers();
+        for index in 0..controllers.count() {
+            apply(&controllers.objectAtIndex(index));
+        }
+    }
+}

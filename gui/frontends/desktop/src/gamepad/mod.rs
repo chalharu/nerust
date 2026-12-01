@@ -14,6 +14,8 @@ use nerust_input_traits::{
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+mod macos_gesture;
+#[cfg(target_os = "macos")]
 mod macos_motion;
 #[cfg(target_os = "macos")]
 mod macos_rumble;
@@ -34,6 +36,9 @@ pub(crate) fn map_button(button: GilrsButton) -> Option<StandardButton> {
         GilrsButton::West => Some(StandardButton::West),
         GilrsButton::North => Some(StandardButton::North),
         GilrsButton::Select => Some(StandardButton::Back),
+        // NOTE(macOS): the OS reserves the Guide/Home button for the
+        // launcher; `macos_gesture` asks GameController to hand Home to
+        // the app so gilrs can deliver `Mode` here.
         GilrsButton::Mode => Some(StandardButton::Guide),
         GilrsButton::Start => Some(StandardButton::Start),
         GilrsButton::LeftThumb => Some(StandardButton::LeftStick),

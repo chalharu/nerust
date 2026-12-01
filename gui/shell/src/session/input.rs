@@ -256,6 +256,8 @@ impl SessionHandle {
     /// Then, if no pad drives TogglePause yet, this device takes it on
     /// Guide — a fresh install pauses out of the box, and per-device
     /// rows stay explicit afterwards. One settings write; failures warn.
+    /// (macOS: `macos_gesture` asks the OS to hand Home to the app, so
+    /// the seeded Guide is reachable where the system respects it.)
     fn settle_device_slot(&mut self, descriptor: &str, guid: PadGuid) {
         let live_slots: Vec<usize> = self
             .input
