@@ -94,6 +94,9 @@ pub(crate) struct GilrsPoller {
     /// USB vendor per frontend device id, recorded on connect. Display
     /// only: the settings dialog resolves button layouts from these.
     vendors: std::collections::HashMap<i32, u16>,
+    /// Already-reported unmapped inputs (`device:detail`). Real hardware
+    /// reports first sighting only; repeats stay silent.
+    unmapped: std::collections::HashSet<String>,
 }
 
 impl GilrsPoller {
@@ -102,11 +105,21 @@ impl GilrsPoller {
             Ok(gilrs) => Some(Self {
                 gilrs,
                 vendors: std::collections::HashMap::new(),
+                unmapped: std::collections::HashSet::new(),
             }),
             Err(error) => {
                 log::warn!("gilrs unavailable: {error:?}");
                 None
             }
+        }
+    }
+
+    /// First-sighting debug report for an input gilrs cannot name
+    /// (missing SDL mapping or unknown HID usage). Bounded: one line per
+    /// distinct input, so mashing an unsupported pad cannot spam.
+    fn note_unmapped(&mut self, device: i32, what: &str) {
+        if self.unmapped.insert(format!("{device}:{what}")) {
+            log::debug!("dropping unmapped pad input {what} on device {device}");
         }
     }
 
@@ -124,6 +137,20 @@ impl GilrsPoller {
                 if let Some(vendor) = gamepad.vendor_id() {
                     self.vendors.insert(device, vendor);
                 }
+                // One line per connect: name/vendor/uuid pin the SDL
+                // mapping entry (or its absence via `mapping`), which is
+                // what decides whether buttons below arrive named.
+                log::info!(
+                    "pad connected: device={device} name={:?} vendor={:?} uuid={} mapping={:?}",
+                    gamepad.name(),
+                    gamepad.vendor_id(),
+                    gamepad
+                        .uuid()
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>(),
+                    gamepad.mapping_source(),
+                );
                 GamepadEvent::Connected {
                     descriptor: gamepad.name().to_owned(),
                 }
@@ -140,14 +167,26 @@ impl GilrsPoller {
                 return None;
             }
             GilrsEventType::ButtonPressed(button, _) => {
-                let mapped = map_button(button)?;
+                let mapped = match map_button(button) {
+                    Some(mapped) => mapped,
+                    None => {
+                        self.note_unmapped(device, &format!("button {button:?}"));
+                        return None;
+                    }
+                };
                 GamepadEvent::Button {
                     button: mapped,
                     pressed: true,
                 }
             }
             GilrsEventType::ButtonReleased(button, _) => {
-                let mapped = map_button(button)?;
+                let mapped = match map_button(button) {
+                    Some(mapped) => mapped,
+                    None => {
+                        self.note_unmapped(device, &format!("button {button:?}"));
+                        return None;
+                    }
+                };
                 GamepadEvent::Button {
                     button: mapped,
                     pressed: false,
@@ -168,8 +207,14 @@ impl GilrsPoller {
                     value,
                 }
             }
-            GilrsEventType::ButtonChanged(_, _, _) => return None,
-            GilrsEventType::AxisChanged(axis, _, _) if map_axis(axis).is_none() => return None,
+            GilrsEventType::ButtonChanged(button, _, _) => {
+                self.note_unmapped(device, &format!("button travel {button:?}"));
+                return None;
+            }
+            GilrsEventType::AxisChanged(axis, _, _) if map_axis(axis).is_none() => {
+                self.note_unmapped(device, &format!("axis {axis:?}"));
+                return None;
+            }
             GilrsEventType::AxisChanged(axis, value, _) => GamepadEvent::Axis {
                 axis: map_axis(axis)?,
                 value,
