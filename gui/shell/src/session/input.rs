@@ -249,17 +249,13 @@ impl SessionHandle {
         self.settle_device_slot(descriptor, guid);
     }
 
-    /// Settle a connected device's player slot, in one settings write.
-    /// Two rules, in order: a newcomer whose row points at a live-held
-    /// slot yields (parks) first — live drivers never lose their slot to
-    /// a joiner — then a parked (`None`) row claims the lowest
-    /// live-free slot, so swapping one pad for another keeps Player 1
-    /// driving without opening the dialog. Explicit rows never move
-    /// otherwise, and devices keep their binding rows. Runs through
-    /// `apply_settings`, so the write persists and rebinds like any
-    /// dialog edit. A parked-then-reconnected pad re-claims a free slot
-    /// (re-park it if that was deliberate). Failures only warn: the
-    /// connect itself already registered above.
+    /// Settle a connected device: player slot plus the out-of-box
+    /// Guide-pauses binding. Slot first: a newcomer pointing at a
+    /// live-held slot yields (parks), then a parked row claims the
+    /// lowest live-free slot, so swapping pads keeps Player 1 driving.
+    /// Then, if no pad drives TogglePause yet, this device takes it on
+    /// Guide — a fresh install pauses out of the box, and per-device
+    /// rows stay explicit afterwards. One settings write; failures warn.
     fn settle_device_slot(&mut self, descriptor: &str, guid: PadGuid) {
         let live_slots: Vec<usize> = self
             .input
@@ -293,7 +289,7 @@ impl SessionHandle {
         {
             row.slot = Some(free);
         }
-        let changed = is_new
+        let slot_changed = is_new
             || gamepad.pad_ports.get(descriptor).and_then(|port| port.slot)
                 != self
                     .settings
@@ -304,7 +300,21 @@ impl SessionHandle {
                     .pad_ports
                     .get(descriptor)
                     .and_then(|port| port.slot);
-        if !changed {
+        let pause_seeded = next
+            .shared
+            .input
+            .shortcuts
+            .keyboard
+            .iter_mut()
+            .find(|binding| binding.action == ShortcutAction::TogglePause)
+            .filter(|binding| binding.pads.is_empty())
+            .map(|binding| {
+                binding
+                    .pads
+                    .insert(descriptor.to_string(), StandardButton::Guide);
+            })
+            .is_some();
+        if !slot_changed && !pause_seeded {
             return;
         }
         if let Err(error) = self.apply_settings(next) {
