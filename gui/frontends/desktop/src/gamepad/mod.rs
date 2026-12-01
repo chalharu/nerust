@@ -264,7 +264,6 @@ impl GilrsPoller {
                         return None;
                     }
                 };
-                log::debug!("pad button {mapped:?} pressed=true on device {device}");
                 GamepadEvent::Button {
                     button: mapped,
                     pressed: true,
@@ -278,7 +277,6 @@ impl GilrsPoller {
                         return None;
                     }
                 };
-                log::debug!("pad button {mapped:?} pressed=false on device {device}");
                 GamepadEvent::Button {
                     button: mapped,
                     pressed: false,
@@ -359,10 +357,13 @@ pub(crate) fn rumble_sink() -> Box<dyn RumbleSink> {
     return Box::new(Absent);
 }
 
-/// Honest absence for platforms still waiting on drivers.
+/// Honest absence for platforms still waiting on drivers. macOS always
+/// drives both seams from GameController, so this never exists there.
+#[cfg(not(target_os = "macos"))]
 #[derive(Debug, Default)]
 pub(crate) struct Absent;
 
+#[cfg(not(target_os = "macos"))]
 impl RumbleSink for Absent {
     fn set_rumble(&mut self, _device: i32, _low: f32, _high: f32) {}
     fn capability(&self, _device: i32) -> nerust_input_traits::Capability {
@@ -373,6 +374,7 @@ impl RumbleSink for Absent {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl MotionSource for Absent {
     fn poll_motion(&mut self) -> Option<GamepadMotion> {
         None
@@ -645,6 +647,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn absent_reports_absence_honestly() {
         let mut both = Absent;
         both.set_rumble(0, 1.0, 1.0);
