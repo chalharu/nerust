@@ -172,60 +172,92 @@ fn project_view(state: &super::EditorState) -> GamepadTabView {
 
 #[cfg(test)]
 mod tests {
-    use crate::settings::test_support::test_vm;
+    use std::{rc::Rc, sync::Arc};
+
+    use nerust_settings_core::model::snapshot::SettingsSnapshot;
+    use nerust_settings_core::model::{
+        app_state::DesktopAppState, local::HostBackendLocalSettings, shared::DesktopSharedSettings,
+    };
+
+    use super::GamepadViewModel;
+    use crate::settings::catalog::FactoryCatalog;
+    use crate::settings::editor::SettingsEditor;
+    use crate::settings::test_factory::{TestCoreFactory, TestInputFactory};
+
+    fn gamepad_vm() -> GamepadViewModel {
+        let snapshot = SettingsSnapshot {
+            shared: DesktopSharedSettings::default(),
+            local: HostBackendLocalSettings::default(),
+            app_state: DesktopAppState::default(),
+        };
+        let factory: Arc<dyn nerust_system_traits::factory::CoreFactory> =
+            Arc::new(TestCoreFactory(TestInputFactory::new()));
+        let catalog = FactoryCatalog::new(vec![factory]).unwrap();
+        let editor = SettingsEditor::new(
+            snapshot,
+            catalog,
+            Arc::new([]),
+            Rc::new(crate::settings::editor::NoopStoragePathValidator),
+            |_| crate::settings::ValidationState { issues: vec![] },
+            nerust_settings_core::model::language::AppLanguage::English,
+        );
+        let vm = GamepadViewModel::new(&editor);
+        editor.projections().seal();
+        vm
+    }
+
+    fn port(vm: &GamepadViewModel, device: &str) -> Option<usize> {
+        vm.view
+            .get()
+            .pads
+            .iter()
+            .find(|row| row.device == device)
+            .and_then(|row| row.port)
+    }
+
+    fn deadzone(vm: &GamepadViewModel, device: &str) -> u8 {
+        vm.view
+            .get()
+            .pads
+            .iter()
+            .find(|row| row.device == device)
+            .map(|row| row.deadzone)
+            .unwrap()
+    }
 
     #[test]
     fn gamepads_project_defaults_and_accept_edits() {
-        fn port(vm: &super::super::SettingsViewModel, device: &str) -> Option<usize> {
-            vm.gamepads
-                .view
-                .get()
-                .pads
-                .iter()
-                .find(|row| row.device == device)
-                .and_then(|row| row.port)
-        }
-        fn deadzone(vm: &super::super::SettingsViewModel, device: &str) -> u8 {
-            vm.gamepads
-                .view
-                .get()
-                .pads
-                .iter()
-                .find(|row| row.device == device)
-                .map(|row| row.deadzone)
-                .unwrap()
-        }
-        let vm = test_vm();
+        let vm = gamepad_vm();
         assert!(
-            vm.gamepads.view.get().pads.is_empty(),
+            vm.view.get().pads.is_empty(),
             "no rows until a device is configured"
         );
-        vm.gamepads.set_deadzone("pad-a", 25).unwrap();
+        vm.set_deadzone("pad-a", 25).unwrap();
         assert_eq!(deadzone(&vm, "pad-a"), 25);
-        vm.gamepads.set_deadzone("pad-a", 200).unwrap();
+        vm.set_deadzone("pad-a", 200).unwrap();
         assert_eq!(deadzone(&vm, "pad-a"), 90);
         // Pads tune independently.
-        vm.gamepads.set_deadzone("pad-b", 10).unwrap();
+        vm.set_deadzone("pad-b", 10).unwrap();
         assert_eq!(deadzone(&vm, "pad-b"), 10);
         assert_eq!(deadzone(&vm, "pad-a"), 90);
-        vm.gamepads.set_pad_port("pad-a", Some(1)).unwrap();
+        vm.set_pad_port("pad-a", Some(1)).unwrap();
         assert_eq!(port(&vm, "pad-a"), Some(1));
         // Unknown devices materialize instead of erroring, so a new pad
         // is configurable the moment it appears.
-        vm.gamepads.set_pad_port("pad-far", Some(0)).unwrap();
+        vm.set_pad_port("pad-far", Some(0)).unwrap();
         assert_eq!(port(&vm, "pad-far"), Some(0));
-        vm.gamepads.set_deadzone("pad-far", 10).unwrap();
+        vm.set_deadzone("pad-far", 10).unwrap();
         assert_eq!(deadzone(&vm, "pad-far"), 10);
     }
 
     #[test]
     fn set_pad_port_clears_same_port_rivals() {
-        let vm = test_vm();
-        vm.gamepads.set_pad_port("pad-a", Some(0)).unwrap();
-        vm.gamepads.set_pad_port("pad-b", Some(1)).unwrap();
+        let vm = gamepad_vm();
+        vm.set_pad_port("pad-a", Some(0)).unwrap();
+        vm.set_pad_port("pad-b", Some(1)).unwrap();
         // Taking player 1 with pad B parks pad A: one player, one pad.
-        vm.gamepads.set_pad_port("pad-b", Some(0)).unwrap();
-        let view = vm.gamepads.view.get();
+        vm.set_pad_port("pad-b", Some(0)).unwrap();
+        let view = vm.view.get();
         let port = |device: &str| {
             view.pads
                 .iter()
@@ -235,8 +267,8 @@ mod tests {
         assert_eq!(port("pad-b"), Some(0));
         assert_eq!(port("pad-a"), None);
         // Parking never clears rivals.
-        vm.gamepads.set_pad_port("pad-b", None).unwrap();
-        let view = vm.gamepads.view.get();
+        vm.set_pad_port("pad-b", None).unwrap();
+        let view = vm.view.get();
         let port = |device: &str| {
             view.pads
                 .iter()
