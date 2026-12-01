@@ -125,14 +125,14 @@ impl InputSettingsViewModel {
             .collect()
     }
 
-    /// One machine's pad mapping section for one pad, resolved in a
+    /// One machine's pad mapping section for one device, resolved in a
     /// single pass under one editor borrow: rows scoped to the pad's
     /// own player (unassigned pads map nothing — `None` keeps the
     /// machine off the block). The physical hat stays fixed (its switch
     /// lives with the pad settings), so dpad rows never render here.
     pub fn pad_sections(
         &self,
-        pad: usize,
+        device: &str,
         slot: Option<usize>,
         layout: PadLayout,
     ) -> Option<BindingSectionView> {
@@ -163,7 +163,7 @@ impl InputSettingsViewModel {
             }
             let target = CaptureTarget::PadBinding {
                 system: view.system_id.clone_box(),
-                pad,
+                pad: device.to_string(),
                 attachment: attachment.to_string(),
                 control: control.to_string(),
             };
@@ -553,7 +553,7 @@ mod tests {
             std::rc::Rc::new(crate::settings::NoopStoragePathValidator)
                 as std::rc::Rc<dyn crate::settings::StoragePathValidator>,
             nerust_settings_core::model::language::AppLanguage::English,
-            Vec::new(),
+            std::collections::BTreeMap::new(),
         )
         .unwrap();
         let input_vm = &vm.inputs()[0];
@@ -639,7 +639,7 @@ mod tests {
             std::rc::Rc::new(crate::settings::NoopStoragePathValidator)
                 as std::rc::Rc<dyn crate::settings::StoragePathValidator>,
             nerust_settings_core::model::language::AppLanguage::English,
-            Vec::new(),
+            std::collections::BTreeMap::new(),
         )
         .unwrap();
         let input_vm = &vm.inputs()[0];

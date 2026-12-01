@@ -37,10 +37,10 @@ pub struct SettingsViewModel {
     pub capture: CaptureViewModel,
     pub shortcuts: ShortcutsViewModel,
     pub gamepads: GamepadViewModel,
-    /// Session-order button layouts for validation messages. Frontends
-    /// snapshot vendors at dialog open and push updates on hotplug;
-    /// validation reads the current list on every run.
-    pad_layouts: Rc<RefCell<Vec<PadLayout>>>,
+    /// Per-device button layouts for validation messages, keyed by device
+    /// descriptor. Frontends snapshot vendors at dialog open and push
+    /// updates on hotplug; validation reads the current map on every run.
+    pad_layouts: Rc<RefCell<std::collections::BTreeMap<String, PadLayout>>>,
     pub rumble_motion: RumbleMotionViewModel,
     systems: Vec<SystemSettingsViewModel>,
     inputs: Vec<InputSettingsViewModel>,
@@ -53,10 +53,10 @@ impl SettingsViewModel {
         supported_sample_rates: Arc<[u32]>,
         storage_validator: Rc<dyn StoragePathValidator>,
         system_fallback: nerust_settings_core::model::language::AppLanguage,
-        // Session-order button layouts for validation messages, snapshotted
+        // Per-device button layouts for validation messages, snapshotted
         // by the frontend at dialog open (vendors are live, not draft).
         // Missing entries read as the default diamond.
-        pad_layouts: Vec<PadLayout>,
+        pad_layouts: std::collections::BTreeMap<String, PadLayout>,
     ) -> Result<Self, super::catalog::CatalogError> {
         let catalog = FactoryCatalog::new(factories.clone())?;
 
@@ -112,9 +112,9 @@ impl SettingsViewModel {
         })
     }
 
-    /// Replace the session-order button layouts (hotplug refresh).
+    /// Replace the per-device button layouts (hotplug refresh).
     /// Validation messages pick the new caps up on the next run.
-    pub fn set_pad_layouts(&self, layouts: Vec<PadLayout>) {
+    pub fn set_pad_layouts(&self, layouts: std::collections::BTreeMap<String, PadLayout>) {
         *self.pad_layouts.borrow_mut() = layouts;
     }
 
@@ -348,7 +348,10 @@ fn validate_factory_settings(
     }
 }
 
-fn validator(state: &super::EditorState, layouts: &[PadLayout]) -> super::ValidationState {
+fn validator(
+    state: &super::EditorState,
+    layouts: &std::collections::BTreeMap<String, PadLayout>,
+) -> super::ValidationState {
     let mut issues = Vec::new();
     validate_storage_policy(state, &mut issues);
     validate_audio_settings(state, &mut issues);
@@ -370,7 +373,7 @@ fn validator(state: &super::EditorState, layouts: &[PadLayout]) -> super::Valida
 fn validate_pad_shortcuts(
     state: &super::EditorState,
     issues: &mut Vec<super::ValidationIssue>,
-    layouts: &[PadLayout],
+    layouts: &std::collections::BTreeMap<String, PadLayout>,
 ) {
     let descriptors = nerust_settings_core::bindings::descriptors::shortcut_descriptors();
     let label = |action: ShortcutAction| {
@@ -387,9 +390,12 @@ fn validate_pad_shortcuts(
         issues.push(super::ValidationIssue {
             scope: super::ValidationScope::Controllers,
             kind: super::ValidationIssueKind::PadConflict {
-                pad,
+                pad: pad.clone(),
                 button,
-                layout: layouts.get(pad).copied().unwrap_or(PadLayout::Xbox),
+                layout: layouts
+                    .get(pad.as_str())
+                    .copied()
+                    .unwrap_or(PadLayout::Xbox),
                 labels: names.iter().map(ToString::to_string).collect(),
             },
         });
@@ -403,10 +409,10 @@ fn validate_pad_shortcuts(
 fn validate_pad_game_bindings(
     state: &super::EditorState,
     issues: &mut Vec<super::ValidationIssue>,
-    layouts: &[PadLayout],
+    layouts: &std::collections::BTreeMap<String, PadLayout>,
 ) {
     for (system, settings) in state.draft.shared.input.systems.iter() {
-        for (pad, entries) in settings.pad_bindings.iter().enumerate() {
+        for (pad, entries) in settings.pad_bindings.iter() {
             let layout = layouts.get(pad).copied().unwrap_or(PadLayout::Xbox);
             for (button, controls) in
                 nerust_settings_core::model::input::pad_game_binding_conflicts(entries)
@@ -418,7 +424,7 @@ fn validate_pad_game_bindings(
                 issues.push(super::ValidationIssue {
                     scope: super::ValidationScope::Controllers,
                     kind: super::ValidationIssueKind::PadConflict {
-                        pad,
+                        pad: pad.clone(),
                         button,
                         layout,
                         labels: vec![format!("{}: {}", system, names.join(", "))],
@@ -470,7 +476,7 @@ mod tests {
                 Arc::new([]),
                 Rc::new(crate::settings::NoopStoragePathValidator),
                 nerust_settings_core::model::language::AppLanguage::English,
-                Vec::new(),
+                std::collections::BTreeMap::new(),
             )
             .unwrap()
         };
@@ -532,7 +538,7 @@ mod tests {
             supported_sample_rates,
             Rc::new(crate::settings::NoopStoragePathValidator)
                 as Rc<dyn crate::settings::StoragePathValidator>,
-            |state| validator(state, &[]),
+            |state| validator(state, &std::collections::BTreeMap::new()),
             nerust_settings_core::model::language::AppLanguage::English,
         );
 
@@ -563,16 +569,19 @@ mod tests {
         let vm = test_vm_with_default_shortcuts();
         vm.editor
             .transact(|state| {
-                state
-                    .draft_mut()
-                    .shared
-                    .input
-                    .shortcuts
-                    .keyboard
-                    .iter_mut()
-                    .find(|binding| binding.action == ShortcutAction::Reset)
-                    .expect("reset row")
-                    .pads = vec![Some(StandardButton::Guide)];
+                for action in [ShortcutAction::TogglePause, ShortcutAction::Reset] {
+                    state
+                        .draft_mut()
+                        .shared
+                        .input
+                        .shortcuts
+                        .keyboard
+                        .iter_mut()
+                        .find(|binding| binding.action == action)
+                        .expect("shortcut row")
+                        .pads
+                        .insert("pad-a".to_string(), StandardButton::Guide);
+                }
                 Ok(())
             })
             .unwrap();
@@ -581,7 +590,7 @@ mod tests {
             err.issues.iter().any(|issue| matches!(
                 &issue.kind,
                 crate::settings::ValidationIssueKind::PadConflict { pad, button, .. }
-                if *pad == 0 && *button == nerust_input_traits::StandardButton::Guide
+                if pad == "pad-a" && *button == nerust_input_traits::StandardButton::Guide
             )),
             "per-pad Guide binding must block with a pad conflict, got {:?}",
             err.issues

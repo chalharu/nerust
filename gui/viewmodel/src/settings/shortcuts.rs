@@ -14,17 +14,18 @@ use super::{
     property::ReadOnlyObservableProperty,
 };
 
-/// Pad-column shortcut state: per-action pad buttons plus whatever
-/// makes rows re-render (capture arm, display language). Keyboard values
-/// and machine tables never enter this projection, so unrelated edits
-/// stay silent where the global revision used to refire everything.
+/// Pad-column shortcut state: per-action pad buttons keyed by device
+/// plus whatever makes rows re-render (capture arm, display language).
+/// Keyboard values and machine tables never enter this projection, so
+/// unrelated edits stay silent where the global revision used to refire
+/// everything.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PadShortcutsState {
     pub language: AppLanguage,
     pub capture_target: Option<CaptureTarget>,
     pub bindings: Vec<(
         ShortcutAction,
-        Vec<Option<nerust_input_traits::StandardButton>>,
+        std::collections::BTreeMap<String, nerust_input_traits::StandardButton>,
     )>,
 }
 
@@ -75,11 +76,11 @@ impl ShortcutsViewModel {
     }
 
     /// Per-pad shortcut rows from projected state: the same global
-    /// actions, each showing one pad's button. Pure over the state, so
+    /// actions, each showing one device's button. Pure over the state, so
     /// any narrow subscription (not just the global revision) can feed it.
     pub fn pad_section_rows(
         state: &PadShortcutsState,
-        pad: usize,
+        device: &str,
         layout: PadLayout,
     ) -> Vec<BindingRowView> {
         let i18n = I18n::new(state.language);
@@ -87,14 +88,14 @@ impl ShortcutsViewModel {
             .iter()
             .map(|desc| {
                 let target = CaptureTarget::PadShortcut {
-                    pad,
+                    pad: device.to_string(),
                     action: desc.action,
                 };
                 let button = state
                     .bindings
                     .iter()
                     .find(|(action, _)| *action == desc.action)
-                    .and_then(|(_, pads)| pads.get(pad).copied().flatten());
+                    .and_then(|(_, pads)| pads.get(device).copied());
                 let value = if state.capture_target.as_ref() == Some(&target) {
                     BindingValueView::Capturing(i18n.text(UiText::CapturePromptPad))
                 } else {
@@ -119,9 +120,9 @@ impl ShortcutsViewModel {
     }
 
     /// Per-pad shortcut rows: the same global actions, each showing one
-    /// pad's button. Captures and commits route through the pad's own
-    /// `PadShortcut` target, so pads never overwrite each other.
-    pub fn pad_rows(&self, pad: usize, layout: PadLayout) -> Vec<BindingRowView> {
+    /// device's button. Captures and commits route through the device's
+    /// own `PadShortcut` target, so pads never overwrite each other.
+    pub fn pad_rows(&self, device: &str, layout: PadLayout) -> Vec<BindingRowView> {
         let current = self.editor.current();
         let state = PadShortcutsState {
             language: super::state::display_i18n(&current).language(),
@@ -136,7 +137,7 @@ impl ShortcutsViewModel {
                 .map(|binding| (binding.action, binding.pads.clone()))
                 .collect(),
         };
-        Self::pad_section_rows(&state, pad, layout)
+        Self::pad_section_rows(&state, device, layout)
     }
 }
 
@@ -214,43 +215,76 @@ mod tests {
         use crate::settings::test_support::test_vm_with_default_shortcuts;
 
         let vm = test_vm_with_default_shortcuts();
-        // Pad 0 pauses with Guide out of the box; pad 1's column is its
-        // own binding, not a mirror.
+        // Defaults carry no pad buttons (bindings name physical
+        // devices), so seed each device column through capture.
+        for device in ["pad-a", "pad-b"] {
+            vm.capture
+                .start_capture(CaptureTarget::PadShortcut {
+                    pad: device.to_string(),
+                    action: ShortcutAction::TogglePause,
+                })
+                .unwrap();
+            vm.capture
+                .apply_captured_pad(nerust_input_traits::StandardButton::Guide);
+        }
+        // Pad A pauses with Guide; pad B's column is its own binding,
+        // not a mirror.
         let rows = vm
             .shortcuts
-            .pad_rows(0, nerust_settings_core::labels::PadLayout::Xbox);
+            .pad_rows("pad-a", nerust_settings_core::labels::PadLayout::Xbox);
         let pause = rows
             .iter()
             .find(|row| {
                 row.target
                     == CaptureTarget::PadShortcut {
-                        pad: 0,
+                        pad: "pad-a".to_string(),
                         action: ShortcutAction::TogglePause,
                     }
             })
-            .expect("pad 0 pause row");
+            .expect("pad-a pause row");
         assert!(
             matches!(&pause.value, BindingValueView::Bound(label) if label == "Guide"),
-            "pad 0 shows its own button, got {:?}",
+            "pad-a shows its own button, got {:?}",
             pause.value
         );
         let other = vm
             .shortcuts
-            .pad_rows(1, nerust_settings_core::labels::PadLayout::Xbox);
+            .pad_rows("pad-b", nerust_settings_core::labels::PadLayout::Xbox);
         let pause = other
             .iter()
             .find(|row| {
                 row.target
                     == CaptureTarget::PadShortcut {
-                        pad: 1,
+                        pad: "pad-b".to_string(),
                         action: ShortcutAction::TogglePause,
                     }
             })
-            .expect("pad 1 pause row");
+            .expect("pad-b pause row");
         assert!(
             matches!(&pause.value, BindingValueView::Bound(label) if label == "Guide"),
-            "pad 1 defaults match pad 0, got {:?}",
+            "pad-b shows its own button, got {:?}",
             pause.value
+        );
+        // Clearing one device leaves the other untouched.
+        vm.capture
+            .start_capture(CaptureTarget::PadShortcut {
+                pad: "pad-a".to_string(),
+                action: ShortcutAction::TogglePause,
+            })
+            .unwrap();
+        vm.capture
+            .clear_pad(&CaptureTarget::PadShortcut {
+                pad: "pad-a".to_string(),
+                action: ShortcutAction::TogglePause,
+            })
+            .unwrap();
+        let rows = vm
+            .shortcuts
+            .pad_rows("pad-a", nerust_settings_core::labels::PadLayout::Xbox);
+        assert!(
+            rows.iter()
+                .any(|row| matches!(&row.value, BindingValueView::Unbound(_))),
+            "cleared column reads unbound"
         );
     }
 

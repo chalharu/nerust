@@ -210,7 +210,7 @@ mod tests {
         use super::{UiText, prompt_for};
         let pad = CaptureTarget::PadBinding {
             system: Box::new(TestSystemId),
-            pad: 0,
+            pad: "pad-a".to_string(),
             attachment: "a".to_string(),
             control: "b".to_string(),
         };
@@ -232,7 +232,7 @@ mod tests {
         assert_eq!(prompt_for(&shortcut, true, false), UiText::CapturePrompt);
         assert_eq!(prompt_for(&shortcut, false, false), UiText::CapturePrompt);
         let pad_shortcut = CaptureTarget::PadShortcut {
-            pad: 0,
+            pad: "pad-a".to_string(),
             action: ShortcutAction::TogglePause,
         };
         assert_eq!(
