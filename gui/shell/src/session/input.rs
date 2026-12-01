@@ -8,7 +8,6 @@ use nerust_input_traits::{
 use nerust_settings_core::model::input::{DEFAULT_DEADZONE_PERCENT, ShortcutAction};
 
 use crate::session::{KeyboardShortcut, SessionHandle, field_press::FieldSource};
-use nerust_gui_runtime::settings::SettingsSnapshot;
 
 impl SessionHandle {
     pub fn touch_overlay_model(&self, revision: u64) -> TouchOverlayModel {
@@ -200,41 +199,35 @@ impl SessionHandle {
         SourceId::Pad(guid)
     }
 
-    /// Source for winit-delivered pad keys: the first *assigned* pad, or
-    /// `None` when no assigned pad exists and the caller must drop the
-    /// keys. Winit hides the Android device id behind an opaque handle,
-    /// so per-pad distinction for that path needs NDK polling and stays
-    /// future work. Assigned-first (not first-seen) so a parked pad 0
-    /// cannot swallow pad 1's keys. Dual delivery with the Kotlin bridge
-    /// resolves through `shortcut_held`, so one physical press fires its
-    /// shortcut once no matter which path arrives first. Never mints
-    /// a descriptor-less transient: that would pin winit keys to a
-    /// parked pad and let one player drive another. Skips transients by
-    /// rank (see `pad_index`): a pre-connect key never steals pad 0.
+    /// Source for winit-delivered pad keys: the first *assigned* live
+    /// pad, or `None` when no assigned pad exists and the caller must
+    /// drop the keys. Winit hides the Android device id behind an opaque
+    /// handle, so per-pad distinction for that path needs NDK polling and
+    /// stays future work. Assigned-first (not first-seen) so a parked pad
+    /// cannot swallow another pad's keys. Dual delivery with the Kotlin
+    /// bridge resolves through `shortcut_held`, so one physical press
+    /// fires its shortcut once no matter which path arrives first. Never
+    /// mints a descriptor-less transient: that would pin winit keys to a
+    /// parked pad and let one player drive another. Live-only, so an
+    /// offline device row can never swallow live keys.
     pub fn primary_pad_source(&self) -> Option<SourceId> {
-        // Live holders only: affinity-prefilled offline ranks must not
-        // swallow winit keys meant for the pad in the player's hands.
         let live: std::collections::HashSet<PadGuid> =
             self.input.pads.device_ids.values().copied().collect();
         self.input
             .pads
             .order
             .iter()
-            .enumerate()
-            .filter(|(_, guid)| live.contains(*guid))
-            .find(|(index, _)| self.input.slot_for_index(*index).is_some())
-            .map(|(_, guid)| SourceId::Pad(*guid))
+            .filter(|guid| live.contains(*guid))
+            .find(|guid| self.input.slot_for_guid(**guid).is_some())
+            .map(|guid| SourceId::Pad(*guid))
     }
 
-    /// Connect-time device registration: descriptor to order index.
-    /// Later input from any reused device id resolves to the same pad.
+    /// Connect-time device registration: descriptor to guid. Later input
+    /// from any reused device id resolves to the same pad.
     /// A transient placeholder for this id (input before connect) collapses
-    /// into the descriptor entry in place, keeping its order index (and
-    /// slot); holders keyed by it migrate to the descriptor source so
-    /// pre-connect holds keep driving instead of stranding on a dead key.
-    /// The descriptor mirror tracks the same slots (transients skipped),
-    /// so the settings vault sorts its display list into session order
-    /// and a reconnect can never skew a pad onto another pad's settings.
+    /// into the descriptor entry in place; holders keyed by it migrate to
+    /// the descriptor source so pre-connect holds keep driving instead of
+    /// stranding on a dead key.
     pub fn note_pad_connected(&mut self, device_id: i32, descriptor: &str) {
         if descriptor.is_empty() || device_id < 0 {
             // Fail loud: the Kotlin edge already warns on null descriptors,
@@ -245,83 +238,89 @@ impl SessionHandle {
         let guid = super::PadTopology::guid_for_descriptor(descriptor);
         self.input.pads.device_ids.insert(device_id, guid);
         self.input.pads.register_guid(guid);
-        self.input.pads.upsert_descriptor(descriptor);
+        self.input.pads.upsert_descriptor(guid, descriptor);
         self.input.pads.revision += 1;
         let old = SourceId::Pad(super::PadTopology::guid_for_transient(device_id));
         self.migrate_source_entries(old, SourceId::Pad(guid));
-        self.learn_device_and_claim(descriptor, guid);
+        self.settle_device_slot(descriptor, guid);
     }
 
-    /// Learn a new device and settle its player slot, in one settings
-    /// write. Learning appends unknown descriptors to the affinity list
-    /// so ranks survive restarts; settling keeps Player 1 driving when
-    /// pads swap. Two rules, in order: a newcomer whose row points at a
-    /// live-held slot yields (parks) first — live drivers never lose
-    /// their slot to a joiner — then a parked (`None`) row claims the
-    /// lowest live-free slot. Explicit rows never move otherwise, and
-    /// ranks keep their binding rows. Runs through `apply_settings`, so
-    /// both persist and rebind like any dialog edit. A
-    /// parked-then-reconnected pad re-claims a free slot (re-park it if
-    /// that was deliberate). Failures only warn: the connect itself
-    /// already registered above.
-    fn learn_device_and_claim(&mut self, descriptor: &str, guid: PadGuid) {
-        let Some(&index) = self.input.pads.order_index.get(&guid) else {
-            return;
-        };
-        let live_ranks: std::collections::HashSet<usize> = self
+    /// Settle a connected device's player slot, in one settings write.
+    /// Two rules, in order: a newcomer whose row points at a live-held
+    /// slot yields (parks) first — live drivers never lose their slot to
+    /// a joiner — then a parked (`None`) row claims the lowest
+    /// live-free slot, so swapping one pad for another keeps Player 1
+    /// driving without opening the dialog. Explicit rows never move
+    /// otherwise, and devices keep their binding rows. Runs through
+    /// `apply_settings`, so the write persists and rebinds like any
+    /// dialog edit. A parked-then-reconnected pad re-claims a free slot
+    /// (re-park it if that was deliberate). Failures only warn: the
+    /// connect itself already registered above.
+    fn settle_device_slot(&mut self, descriptor: &str, guid: PadGuid) {
+        // Live slots, read from the committed snapshot: the claim below
+        // edits a clone, so the read must not see it.
+        let live_slots: std::collections::HashSet<usize> = self
             .input
             .pads
             .device_ids
             .values()
-            .filter_map(|guid| self.input.pads.order_index.get(guid).copied())
+            .filter_map(|live| {
+                let device = self.input.pads.descriptors.get(live)?;
+                self.settings
+                    .snapshot
+                    .shared
+                    .input
+                    .gamepad
+                    .pad_ports
+                    .get(device)
+                    .and_then(|port| port.slot)
+            })
             .collect();
-        let live_slot_of = |snapshot: &SettingsSnapshot, rank: usize| {
-            snapshot
-                .shared
-                .input
-                .gamepad
-                .pad_ports
-                .get(rank)
-                .and_then(|port| port.slot)
-        };
         let mut next = (*self.settings.snapshot).clone();
         let gamepad = &mut next.shared.input.gamepad;
-        if !gamepad.device_order.iter().any(|known| known == descriptor) {
-            gamepad.device_order.push(descriptor.to_string());
-        }
-        let mut changed = gamepad.device_order.len()
-            != self
-                .settings
-                .snapshot
-                .shared
-                .input
-                .gamepad
-                .device_order
-                .len();
-        if gamepad.pad_ports.len() <= index {
-            gamepad.pad_ports.resize_with(index + 1, Default::default);
-        }
+        let is_new = !gamepad.pad_ports.contains_key(descriptor);
+        let row = gamepad.pad_ports.entry(descriptor.to_string()).or_default();
         // Yield first: a slotted row pointing at another live pad's slot
         // parks, so two live pads never drive one player.
-        if let Some(slot) = gamepad.pad_ports[index].slot
-            && live_ranks.iter().any(|rank| {
-                *rank != index && live_slot_of(&self.settings.snapshot, *rank) == Some(slot)
-            })
+        if let Some(slot) = row.slot
+            && live_slots.contains(&slot)
+            && self
+                .input
+                .pads
+                .device_ids
+                .values()
+                .filter(|live| **live != guid)
+                .filter_map(|live| self.input.pads.descriptors.get(live))
+                .filter_map(|device| {
+                    self.settings
+                        .snapshot
+                        .shared
+                        .input
+                        .gamepad
+                        .pad_ports
+                        .get(device)
+                })
+                .any(|port| port.slot == Some(slot))
         {
-            gamepad.pad_ports[index].slot = None;
-            changed = true;
+            row.slot = None;
         }
         // Then claim: a parked row takes the lowest live-free slot.
-        if gamepad.pad_ports[index].slot.is_none() {
-            let live_slots: std::collections::HashSet<usize> = live_ranks
-                .iter()
-                .filter_map(|rank| live_slot_of(&self.settings.snapshot, *rank))
-                .collect();
-            if let Some(free) = [0, 1].into_iter().find(|slot| !live_slots.contains(slot)) {
-                gamepad.pad_ports[index].slot = Some(free);
-                changed = true;
-            }
+        if row.slot.is_none()
+            && let Some(free) = [0, 1].into_iter().find(|slot| !live_slots.contains(slot))
+        {
+            row.slot = Some(free);
         }
+        let changed = is_new
+            || gamepad.pad_ports.get(descriptor).and_then(|port| port.slot)
+                != self
+                    .settings
+                    .snapshot
+                    .shared
+                    .input
+                    .gamepad
+                    .pad_ports
+                    .get(descriptor)
+                    .and_then(|port| port.slot);
         if !changed {
             return;
         }
@@ -330,11 +329,16 @@ impl SessionHandle {
         }
     }
 
-    /// Session-order descriptors for the settings vault: `descriptors[i]`
-    /// is pad `i`'s device descriptor. The vault sorts its display list by
-    /// this, so rows, radios, and capture targets name session indices.
-    pub fn pad_descriptors(&self) -> &[String] {
-        &self.input.pads.descriptor_order
+    /// Boot-order descriptors for the settings vault: the live dialog
+    /// and the vault sort key off this, so display order never shuffles
+    /// under a reconnect cycle.
+    pub fn pad_descriptors(&self) -> Vec<String> {
+        self.input
+            .pads
+            .order
+            .iter()
+            .filter_map(|guid| self.input.pads.descriptors.get(guid).cloned())
+            .collect()
     }
 
     /// Topology revision for the settings dialog: connect/disconnect bump
@@ -346,36 +350,29 @@ impl SessionHandle {
         self.input.pads.revision
     }
 
-    /// Frontend device id behind one session-order pad index, if that pad
+    /// Frontend device id behind one live device descriptor, if that pad
     /// is live. The frontend joins this with its own backend records
     /// (e.g. USB vendors) without the kernel storing display state.
-    pub fn pad_device_for_index(&self, index: usize) -> Option<i32> {
-        let guid = self.input.pads.order.get(index)?;
+    pub fn pad_device_for_descriptor(&self, descriptor: &str) -> Option<i32> {
+        let want = super::PadTopology::guid_for_descriptor(descriptor);
         self.input
             .pads
             .device_ids
             .iter()
-            .find(|(_, live)| *live == guid)
+            .find(|(_, live)| **live == want)
             .map(|(device, _)| *device)
     }
 
-    /// Live-connected pads for the settings dialog: session-order index
-    /// and descriptor per pad. Disconnects drop from this list (their
-    /// order entry stays, so a reconnect reuses its index); the dialog
-    /// rebuilds its blocks from it on hotplug. Sorted by session index
-    /// so ranks never shuffle under the dialog.
-    pub fn live_pads(&self) -> Vec<(usize, String)> {
+    /// Live-connected pad descriptors for the settings dialog, in boot
+    /// order. Disconnects drop from this list; the dialog rebuilds its
+    /// blocks from it on hotplug.
+    pub fn live_pads(&self) -> Vec<String> {
         let pads = &self.input.pads;
-        let mut live: Vec<(usize, String)> = pads
-            .device_ids
-            .values()
-            .filter_map(|guid| {
-                let index = *pads.order_index.get(guid)?;
-                Some((index, pads.descriptor_order.get(index)?.clone()))
-            })
-            .collect();
-        live.sort_by_key(|(index, _)| *index);
-        live
+        pads.order
+            .iter()
+            .filter(|guid| pads.device_ids.values().any(|live| live == *guid))
+            .filter_map(|guid| pads.descriptors.get(guid).cloned())
+            .collect()
     }
 
     /// Move every entry keyed by `old` source to `new`: one drain per
@@ -413,7 +410,6 @@ impl SessionHandle {
         };
         self.input.pads.revision += 1;
         let source = SourceId::Pad(guid);
-        let index = self.input.pads.pad_index(source);
         let held: Vec<(SourceId, SourceButtonId)> = self
             .input
             .pressed
@@ -423,13 +419,13 @@ impl SessionHandle {
             if let SourceButtonId::Pad(std_button) = button {
                 // A disconnect releases like any other release: clear a
                 // fired shortcut so the action stays fireable.
-                if let Some(action) = index.and_then(|index| {
-                    self.input
-                        .pads
-                        .shortcut_map
-                        .get(&(index, std_button))
-                        .copied()
-                }) {
+                if let Some(action) = self
+                    .input
+                    .pads
+                    .shortcut_map
+                    .get(&(guid, std_button))
+                    .copied()
+                {
                     self.input.shortcut_held.remove(&action);
                 }
                 // Slot unknown by design (mapping already dropped):
@@ -437,7 +433,7 @@ impl SessionHandle {
                 self.commit_holder(
                     FieldSource::Pad(source, std_button),
                     std_button,
-                    index,
+                    Some(guid),
                     None,
                     false,
                 );
@@ -452,7 +448,13 @@ impl SessionHandle {
             .extract_if(|(held_source, _), _| *held_source == source)
             .collect();
         for ((_, axis), button) in derived {
-            self.commit_holder(FieldSource::Axis(source, axis), button, index, None, false);
+            self.commit_holder(
+                FieldSource::Axis(source, axis),
+                button,
+                Some(guid),
+                None,
+                false,
+            );
         }
     }
 
@@ -508,15 +510,18 @@ impl SessionHandle {
                 None
             }
             SourceButtonId::Pad(std_button) => {
-                // One order-index lookup per event: commit and the
+                // One guid lookup per event: commit and the
                 // shortcut gate share it instead of scanning twice.
-                let index = self.input.pads.pad_index(source);
-                let slot = index.and_then(|i| self.input.slot_for_index(i));
+                let guid = match source {
+                    SourceId::Pad(guid) => Some(guid),
+                    _ => None,
+                };
+                let slot = guid.and_then(|guid| self.input.slot_for_guid(guid));
                 if changed {
                     self.commit_holder(
                         FieldSource::Pad(source, std_button),
                         std_button,
-                        index,
+                        guid,
                         slot,
                         pressed,
                     );
@@ -524,11 +529,11 @@ impl SessionHandle {
                 // The slot gates firing only: releases clear through the
                 // static map so unassigning mid-hold cannot strand an
                 // action unfireable.
-                let action = index.and_then(|index| {
+                let action = guid.and_then(|guid| {
                     self.input
                         .pads
                         .shortcut_map
-                        .get(&(index, std_button))
+                        .get(&(guid, std_button))
                         .copied()
                 });
                 if pressed {
@@ -594,16 +599,19 @@ impl SessionHandle {
         axis: GamepadAxis,
         value: f32,
     ) -> Option<KeyboardShortcut> {
-        let index = self.input.pads.pad_index(source);
-        let slot = index.and_then(|i| self.input.slot_for_index(i))?;
-        let deadzone = index
-            .and_then(|i| self.input.pad_deadzone.get(&i).copied())
+        let guid = match source {
+            SourceId::Pad(guid) => Some(guid),
+            _ => None,
+        };
+        let slot = guid.and_then(|guid| self.input.slot_for_guid(guid))?;
+        let deadzone = guid
+            .and_then(|guid| self.input.pad_deadzone.get(&guid).copied())
             .unwrap_or(f32::from(DEFAULT_DEADZONE_PERCENT) / 100.0);
         // A switched-off stick reads neutral: neither its axis nor its
         // substitutes drive anything. Neutral (not skip) also releases a
         // substitute held before the switch, so nothing strands.
-        let stick = index
-            .and_then(|i| self.input.pad_stick.get(&i).copied())
+        let stick = guid
+            .and_then(|guid| self.input.pad_stick.get(&guid).copied())
             .unwrap_or([true; 2]);
         let parked = match axis {
             GamepadAxis::LeftStickX | GamepadAxis::LeftStickY => !stick[0],
@@ -618,7 +626,7 @@ impl SessionHandle {
             apply_deadzone(value.clamp(-1.0, 1.0), deadzone)
         };
         self.input.analogs.insert((source, axis), value);
-        self.sync_axis_substitute(source, axis, value, index, Some(slot));
+        self.sync_axis_substitute(source, axis, value, guid, Some(slot));
         self.sync_trigger_button(source, axis, value)
     }
 
@@ -712,7 +720,7 @@ impl SessionHandle {
         source: SourceId,
         axis: GamepadAxis,
         want: Option<StandardButton>,
-        index: Option<usize>,
+        pad_guid: Option<PadGuid>,
         slot: Option<usize>,
     ) {
         let key = (source, axis);
@@ -720,11 +728,23 @@ impl SessionHandle {
         if stale != want {
             if let Some(stale) = stale {
                 self.input.axis_dpad.remove(&key);
-                self.commit_holder(FieldSource::Axis(source, axis), stale, index, slot, false);
+                self.commit_holder(
+                    FieldSource::Axis(source, axis),
+                    stale,
+                    pad_guid,
+                    slot,
+                    false,
+                );
             }
             if let Some(button) = want {
                 self.input.axis_dpad.insert(key, button);
-                self.commit_holder(FieldSource::Axis(source, axis), button, index, slot, true);
+                self.commit_holder(
+                    FieldSource::Axis(source, axis),
+                    button,
+                    pad_guid,
+                    slot,
+                    true,
+                );
             }
         }
     }
@@ -739,7 +759,7 @@ impl SessionHandle {
         source: SourceId,
         axis: GamepadAxis,
         value: f32,
-        index: Option<usize>,
+        pad_guid: Option<PadGuid>,
         slot: Option<usize>,
     ) {
         if let Some((ax, ay)) = Self::stick_pair_axes(axis) {
@@ -767,8 +787,8 @@ impl SessionHandle {
                 wx = None;
                 wy = None;
             }
-            self.sync_substitute_holder(source, ax, wx, index, slot);
-            self.sync_substitute_holder(source, ay, wy, index, slot);
+            self.sync_substitute_holder(source, ax, wx, pad_guid, slot);
+            self.sync_substitute_holder(source, ay, wy, pad_guid, slot);
             return;
         }
         // A stick the console actually drives stays raw (the analog still
@@ -785,7 +805,7 @@ impl SessionHandle {
         {
             want = Some(held);
         }
-        self.sync_substitute_holder(source, axis, want, index, slot);
+        self.sync_substitute_holder(source, axis, want, pad_guid, slot);
     }
 
     /// One digital commit through the pad's assigned slot: face buttons
@@ -801,7 +821,7 @@ impl SessionHandle {
         &mut self,
         holder: FieldSource,
         button: StandardButton,
-        pad_index: Option<usize>,
+        pad_guid: Option<PadGuid>,
         slot: Option<usize>,
         pressed: bool,
     ) {
@@ -812,7 +832,7 @@ impl SessionHandle {
             }
             // Slot unknown on release: resolve slot-free (overrides
             // first, then the fixed layout scanned across every slot).
-            return self.commit_holder_resolved(holder, button, pad_index, None, false);
+            return self.commit_holder_resolved(holder, button, pad_guid, None, false);
         };
         // A switched-off hat parks physical presses (sticks still drive
         // through their axis substitutes, which ride `Axis` holders).
@@ -827,11 +847,11 @@ impl SessionHandle {
                     | StandardButton::DpadLeft
                     | StandardButton::DpadRight
             )
-            && pad_index.is_some_and(|index| self.input.pad_hat.get(&index) == Some(&false))
+            && pad_guid.is_some_and(|guid| self.input.pad_hat.get(&guid) == Some(&false))
         {
             return;
         }
-        self.commit_holder_resolved(holder, button, pad_index, Some(slot), pressed);
+        self.commit_holder_resolved(holder, button, pad_guid, Some(slot), pressed);
     }
 
     /// Shared resolve tail: overrides first (same map), then the fixed
@@ -841,19 +861,18 @@ impl SessionHandle {
         &mut self,
         holder: FieldSource,
         button: StandardButton,
-        pad_index: Option<usize>,
+        pad_guid: Option<PadGuid>,
         route_slot: Option<usize>,
         pressed: bool,
     ) {
         // Per-pad overrides win inside the slot: an explicit `(attachment,
         // control)` for this pad's button bypasses the standard layout.
-        // The index arrives with the call so the map read never re-scans
-        // `pad_order`.
-        let resolved = pad_index.and_then(|index| {
+        // The guid arrives with the call so the map read is one lookup.
+        let resolved = pad_guid.and_then(|guid| {
             self.input
                 .pads
                 .binding_map
-                .get(index)
+                .get(&guid)
                 .and_then(|map| map.get(&button).copied())
         });
         if let Some(override_) = resolved {
@@ -954,9 +973,12 @@ impl SessionHandle {
             self.input
                 .pressed
                 .remove(&(source, SourceButtonId::Pad(button)));
-            let index = self.input.pads.pad_index(source);
-            let slot = index.and_then(|i| self.input.slot_for_index(i));
-            self.commit_holder(FieldSource::Pad(source, button), button, index, slot, false);
+            let guid = match source {
+                SourceId::Pad(guid) => Some(guid),
+                _ => None,
+            };
+            let slot = guid.and_then(|guid| self.input.slot_for_guid(guid));
+            self.commit_holder(FieldSource::Pad(source, button), button, guid, slot, false);
         }
         // Full release like any other: a shortcut held across the loss
         // must fire again on the next press instead of staying suppressed.
@@ -964,9 +986,12 @@ impl SessionHandle {
         let derived: Vec<((SourceId, GamepadAxis), StandardButton)> =
             self.input.axis_dpad.extract_if(|_, _| true).collect();
         for ((source, axis), button) in derived {
-            let index = self.input.pads.pad_index(source);
-            let slot = index.and_then(|i| self.input.slot_for_index(i));
-            self.commit_holder(FieldSource::Axis(source, axis), button, index, slot, false);
+            let guid = match source {
+                SourceId::Pad(guid) => Some(guid),
+                _ => None,
+            };
+            let slot = guid.and_then(|guid| self.input.slot_for_guid(guid));
+            self.commit_holder(FieldSource::Axis(source, axis), button, guid, slot, false);
         }
         self.input.analogs.clear();
     }
@@ -979,9 +1004,12 @@ impl SessionHandle {
     pub(super) fn reassert_pad_presses(&mut self) {
         let held = Self::pad_holds(&self.input.pressed);
         for (source, button) in held {
-            let index = self.input.pads.pad_index(source);
-            let slot = index.and_then(|i| self.input.slot_for_index(i));
-            self.commit_holder(FieldSource::Pad(source, button), button, index, slot, true);
+            let guid = match source {
+                SourceId::Pad(guid) => Some(guid),
+                _ => None,
+            };
+            let slot = guid.and_then(|guid| self.input.slot_for_guid(guid));
+            self.commit_holder(FieldSource::Pad(source, button), button, guid, slot, true);
         }
     }
 
@@ -1012,7 +1040,7 @@ impl SessionHandle {
             .active_system_id_box()
             .and_then(|system_id| self.settings.snapshot.shared.input.systems.get(&system_id));
         let bindings = system.and_then(|s| s.implicit_keyboard_profile());
-        let pad_bindings = system.map(|s| s.pad_bindings.as_slice());
+        let pad_bindings = system.map(|s| &s.pad_bindings);
         // Keyboard port routing: the implicit keyboard drives only the
         // ports whose member set contains it (settings-change time, never
         // the hot path). Shortcuts stay global.
@@ -1364,7 +1392,10 @@ mod tests {
         next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: None,
-            pads: vec![Some(StandardButton::Guide)],
+            pads: std::collections::BTreeMap::from([(
+                "test-pad-11".to_string(),
+                StandardButton::Guide,
+            )]),
         }];
         session.apply_settings(next).unwrap();
         let shortcut =
@@ -1390,7 +1421,10 @@ mod tests {
         next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: None,
-            pads: vec![Some(StandardButton::South), Some(StandardButton::Guide)],
+            pads: std::collections::BTreeMap::from([
+                ("test-pad-11".to_string(), StandardButton::South),
+                ("test-pad-12".to_string(), StandardButton::Guide),
+            ]),
         }];
         session.apply_settings(next).unwrap();
         // Pad 0's Guide no longer pauses: the button moved to pad 1.
@@ -1427,11 +1461,20 @@ mod tests {
         session.note_pad_connected(11, "test-pad-11");
         let pad = session.pad_source_for(11);
         let mut next = session.settings_snapshot().clone();
-        next.shared.input.gamepad.pad_ports[0].slot = None;
+        next.shared
+            .input
+            .gamepad
+            .pad_ports
+            .get_mut("test-pad-11")
+            .unwrap()
+            .slot = None;
         next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: None,
-            pads: vec![Some(StandardButton::Guide)],
+            pads: std::collections::BTreeMap::from([(
+                "test-pad-11".to_string(),
+                StandardButton::Guide,
+            )]),
         }];
         session.apply_settings(next).unwrap();
         assert!(
@@ -1456,7 +1499,10 @@ mod tests {
         next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: None,
-            pads: vec![Some(StandardButton::LeftTrigger)],
+            pads: std::collections::BTreeMap::from([(
+                "test-pad-11".to_string(),
+                StandardButton::LeftTrigger,
+            )]),
         }];
         session.apply_settings(next).unwrap();
         // Squeeze fires once.
@@ -1518,7 +1564,10 @@ mod tests {
         next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: Some(Key::Space),
-            pads: vec![Some(StandardButton::Guide)],
+            pads: std::collections::BTreeMap::from([(
+                "test-pad-11".to_string(),
+                StandardButton::Guide,
+            )]),
         }];
         session.apply_settings(next).unwrap();
         session.note_pad_connected(11, "test-pad-11");
@@ -1555,7 +1604,10 @@ mod tests {
         next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: None,
-            pads: vec![Some(StandardButton::Guide)],
+            pads: std::collections::BTreeMap::from([(
+                "test-pad-11".to_string(),
+                StandardButton::Guide,
+            )]),
         }];
         session.apply_settings(next).unwrap();
         session.note_pad_connected(11, "test-pad-11");
@@ -1641,30 +1693,31 @@ mod tests {
                 .input
                 .pads
                 .binding_map
-                .iter()
+                .values()
                 .all(|map| map.is_empty())
         );
         // One digital override on pad 0; the analog entry never lands.
         let mut system_settings = SystemInputSettings::default();
-        system_settings
-            .pad_bindings
-            .resize_with(1, Default::default);
-        system_settings.pad_bindings[0] = vec![
-            PadBinding::new(
-                "test.topology.slot",
-                PersistedControlId::digital("test.topology.a"),
-                StandardButton::East,
-            ),
-            PadBinding::new(
-                "test.topology.slot",
-                PersistedControlId::analog("test.topology.x"),
-                StandardButton::West,
-            ),
-        ];
+        system_settings.pad_bindings.insert(
+            "test-pad-11".to_string(),
+            vec![
+                PadBinding::new(
+                    "test.topology.slot",
+                    PersistedControlId::digital("test.topology.a"),
+                    StandardButton::East,
+                ),
+                PadBinding::new(
+                    "test.topology.slot",
+                    PersistedControlId::analog("test.topology.x"),
+                    StandardButton::West,
+                ),
+            ],
+        );
         let mut next = session.settings_snapshot().clone();
         next.shared.input.systems.insert(system, system_settings);
         session.apply_settings(next).unwrap();
-        let map = &session.input.pads.binding_map[0];
+        let map = &session.input.pads.binding_map
+            [&crate::session::PadTopology::guid_for_descriptor("test-pad-11")];
         assert_eq!(map.len(), 1, "analog entries never reach the map");
         assert_eq!(
             (
@@ -1677,13 +1730,11 @@ mod tests {
             )
         );
         assert!(
-            session
-                .input
-                .pads
-                .binding_map
-                .get(1)
-                .is_none_or(|map| map.is_empty()),
-            "pads stay independent"
+            session.input.pads.binding_map.len() == 1
+                && session.input.pads.binding_map.contains_key(
+                    &crate::session::PadTopology::guid_for_descriptor("test-pad-11")
+                ),
+            "only the configured device carries overrides"
         );
     }
 
@@ -1696,25 +1747,26 @@ mod tests {
         let mut session = crate::session::test_util::test_session();
         let system = session.active_system_id_box().expect("test system active");
         let mut system_settings = SystemInputSettings::default();
-        system_settings
-            .pad_bindings
-            .resize_with(1, Default::default);
-        system_settings.pad_bindings[0] = vec![
-            PadBinding::new(
-                "test.topology.slot",
-                PersistedControlId::digital("test.topology.a"),
-                StandardButton::East,
-            ),
-            PadBinding::new(
-                "test.topology.slot",
-                PersistedControlId::digital("test.topology.b"),
-                StandardButton::East,
-            ),
-        ];
+        system_settings.pad_bindings.insert(
+            "test-pad-11".to_string(),
+            vec![
+                PadBinding::new(
+                    "test.topology.slot",
+                    PersistedControlId::digital("test.topology.a"),
+                    StandardButton::East,
+                ),
+                PadBinding::new(
+                    "test.topology.slot",
+                    PersistedControlId::digital("test.topology.b"),
+                    StandardButton::East,
+                ),
+            ],
+        );
         let mut next = session.settings_snapshot().clone();
         next.shared.input.systems.insert(system, system_settings);
         session.apply_settings(next).unwrap();
-        let map = &session.input.pads.binding_map[0];
+        let map = &session.input.pads.binding_map
+            [&crate::session::PadTopology::guid_for_descriptor("test-pad-11")];
         assert_eq!(map.len(), 1);
         assert_eq!(
             map[&StandardButton::East].control,
@@ -1739,21 +1791,21 @@ mod tests {
         let mut next = session.settings_snapshot().clone();
         let system = session.active_system_id_box().expect("test system active");
         let mut system_settings = SystemInputSettings::default();
-        system_settings
-            .pad_bindings
-            .resize_with(1, Default::default);
-        system_settings.pad_bindings[0] = vec![
-            PadBinding::new(
-                "test.topology.slot",
-                PersistedControlId::digital("test.topology.b"),
-                StandardButton::South,
-            ),
-            PadBinding::new(
-                "test.topology.slot",
-                PersistedControlId::digital("test.topology.a"),
-                StandardButton::East,
-            ),
-        ];
+        system_settings.pad_bindings.insert(
+            "test-pad-11".to_string(),
+            vec![
+                PadBinding::new(
+                    "test.topology.slot",
+                    PersistedControlId::digital("test.topology.b"),
+                    StandardButton::South,
+                ),
+                PadBinding::new(
+                    "test.topology.slot",
+                    PersistedControlId::digital("test.topology.a"),
+                    StandardButton::East,
+                ),
+            ],
+        );
         next.shared.input.systems.insert(system, system_settings);
         session.apply_settings(next).unwrap();
         // Observable runtime: the mock core contributes no field map, so
@@ -1821,21 +1873,21 @@ mod tests {
         let mut next = session.settings_snapshot().clone();
         let system = session.active_system_id_box().expect("test system active");
         let mut system_settings = SystemInputSettings::default();
-        system_settings
-            .pad_bindings
-            .resize_with(1, Default::default);
-        system_settings.pad_bindings[0] = vec![
-            PadBinding::new(
-                "test.topology.slot",
-                PersistedControlId::digital("test.topology.b"),
-                StandardButton::South,
-            ),
-            PadBinding::new(
-                "test.topology.slot",
-                PersistedControlId::digital("test.topology.a"),
-                StandardButton::East,
-            ),
-        ];
+        system_settings.pad_bindings.insert(
+            "test-pad-11".to_string(),
+            vec![
+                PadBinding::new(
+                    "test.topology.slot",
+                    PersistedControlId::digital("test.topology.b"),
+                    StandardButton::South,
+                ),
+                PadBinding::new(
+                    "test.topology.slot",
+                    PersistedControlId::digital("test.topology.a"),
+                    StandardButton::East,
+                ),
+            ],
+        );
         next.shared.input.systems.insert(system, system_settings);
         session.apply_settings(next).unwrap();
         let attachment = AttachmentId::new("test.topology.slot");
@@ -1980,10 +2032,10 @@ mod tests {
 
     #[test]
     fn stale_disconnect_keeps_live_pad_on_its_rank() {
-        // Android-side twin: pad A (rank 0) disconnects, pad B connects
-        // (rank 1). The settings write lands on pad_bindings[1] and the
-        // commit path must read rank 1 too — live-compact indexing would
-        // apply stale A's row to B (or nothing at all).
+        // Android-side twin: pad A disconnects, pad B connects. The
+        // settings write lands on pad B's device row and the commit path
+        // must read that row too — live-compact indexing would apply
+        // stale A's row to B (or nothing at all).
         use nerust_input_traits::{ControlId, SourceButtonId, StandardButton};
         use nerust_settings_core::model::input::{
             PadBinding, PersistedControlId, SystemInputSettings,
@@ -1996,21 +2048,21 @@ mod tests {
         let mut next = session.settings_snapshot().clone();
         let system = session.active_system_id_box().expect("test system active");
         let mut system_settings = SystemInputSettings::default();
-        system_settings
-            .pad_bindings
-            .resize_with(2, Default::default);
-        system_settings.pad_bindings[1] = vec![
-            PadBinding::new(
-                "test.topology.slot",
-                PersistedControlId::digital("test.topology.b"),
-                StandardButton::South,
-            ),
-            PadBinding::new(
-                "test.topology.slot",
-                PersistedControlId::digital("test.topology.a"),
-                StandardButton::East,
-            ),
-        ];
+        system_settings.pad_bindings.insert(
+            "pad-b".to_string(),
+            vec![
+                PadBinding::new(
+                    "test.topology.slot",
+                    PersistedControlId::digital("test.topology.b"),
+                    StandardButton::South,
+                ),
+                PadBinding::new(
+                    "test.topology.slot",
+                    PersistedControlId::digital("test.topology.a"),
+                    StandardButton::East,
+                ),
+            ],
+        );
         next.shared.input.systems.insert(system, system_settings);
         session.apply_settings(next).unwrap();
         let attachment = AttachmentId::new("test.topology.slot");
@@ -2072,26 +2124,26 @@ mod tests {
         // The real pad connects after the stray: UI pad 0, setting rank 0.
         session.note_pad_connected(11, "test-pad-11");
         let pad = session.pad_source_for(11);
-        assert_eq!(session.pad_descriptors(), &["test-pad-11"]);
+        assert_eq!(session.pad_descriptors(), vec!["test-pad-11".to_string()]);
         // A/B swap stored at UI pad 0 (the vault index).
         let mut next = session.settings_snapshot().clone();
         let system = session.active_system_id_box().expect("test system active");
         let mut system_settings = SystemInputSettings::default();
-        system_settings
-            .pad_bindings
-            .resize_with(1, Default::default);
-        system_settings.pad_bindings[0] = vec![
-            PadBinding::new(
-                "test.topology.slot",
-                PersistedControlId::digital("test.topology.b"),
-                StandardButton::South,
-            ),
-            PadBinding::new(
-                "test.topology.slot",
-                PersistedControlId::digital("test.topology.a"),
-                StandardButton::East,
-            ),
-        ];
+        system_settings.pad_bindings.insert(
+            "test-pad-11".to_string(),
+            vec![
+                PadBinding::new(
+                    "test.topology.slot",
+                    PersistedControlId::digital("test.topology.b"),
+                    StandardButton::South,
+                ),
+                PadBinding::new(
+                    "test.topology.slot",
+                    PersistedControlId::digital("test.topology.a"),
+                    StandardButton::East,
+                ),
+            ],
+        );
         next.shared.input.systems.insert(system, system_settings);
         session.apply_settings(next).unwrap();
         let attachment = AttachmentId::new("test.topology.slot");
@@ -2144,8 +2196,20 @@ mod tests {
         let pad0 = session.pad_source_for(11);
         let pad1 = session.pad_source_for(12);
         let mut next = session.settings_snapshot().clone();
-        next.shared.input.gamepad.pad_ports[0].deadzone_percent = 0;
-        next.shared.input.gamepad.pad_ports[1].deadzone_percent = 90;
+        next.shared
+            .input
+            .gamepad
+            .pad_ports
+            .get_mut("test-pad-11")
+            .unwrap()
+            .deadzone_percent = 0;
+        next.shared
+            .input
+            .gamepad
+            .pad_ports
+            .get_mut("test-pad-12")
+            .unwrap()
+            .deadzone_percent = 90;
         session.apply_settings(next).unwrap();
         session.handle_source_axis(pad0, GamepadAxis::LeftStickX, 0.5);
         session.handle_source_axis(pad1, GamepadAxis::LeftStickX, 0.5);
@@ -2228,22 +2292,31 @@ mod tests {
             Some(Rc::new(MockTopologyProfile)),
         )]);
         let mut next = session.settings_snapshot().clone();
-        next.shared.input.gamepad.pad_ports[0].deadzone_percent = 0;
+        next.shared
+            .input
+            .gamepad
+            .pad_ports
+            .entry("test-pad-11".to_string())
+            .or_default()
+            .deadzone_percent = 0;
         let system = session.active_system_id_box().expect("test system active");
         let mut system_settings = SystemInputSettings::default();
-        system_settings
-            .pad_bindings
-            .resize_with(1, Default::default);
-        system_settings.pad_bindings[0] = vec![PadBinding::new(
-            "test.topology.slot",
-            PersistedControlId::digital("test.topology.a"),
-            StandardButton::LeftTrigger,
-        )];
+        system_settings.pad_bindings.insert(
+            "test-pad-11".to_string(),
+            vec![PadBinding::new(
+                "test.topology.slot",
+                PersistedControlId::digital("test.topology.a"),
+                StandardButton::LeftTrigger,
+            )],
+        );
         next.shared.input.systems.insert(system, system_settings);
         next.shared.input.shortcuts.keyboard = vec![ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: None,
-            pads: vec![Some(StandardButton::RightTrigger)],
+            pads: std::collections::BTreeMap::from([(
+                "test-pad-11".to_string(),
+                StandardButton::RightTrigger,
+            )]),
         }];
         session.apply_settings(next).unwrap();
         let attachment = AttachmentId::new("test.topology.slot");
@@ -2301,7 +2374,13 @@ mod tests {
             Some(Rc::new(MockTopologyProfile)),
         )]);
         let mut next = session.settings_snapshot().clone();
-        next.shared.input.gamepad.pad_ports[0].deadzone_percent = 0;
+        next.shared
+            .input
+            .gamepad
+            .pad_ports
+            .entry("test-pad-11".to_string())
+            .or_default()
+            .deadzone_percent = 0;
         session.apply_settings(next).unwrap();
         session.note_pad_connected(11, "test-pad-11");
         let pad = session.pad_source_for(11);
@@ -2396,7 +2475,10 @@ mod tests {
             vec![nerust_settings_core::model::input::ShortcutBinding {
                 action: ShortcutAction::TogglePause,
                 key: None,
-                pads: vec![Some(StandardButton::Guide)],
+                pads: std::collections::BTreeMap::from([(
+                    "test-pad-11".to_string(),
+                    StandardButton::Guide,
+                )]),
             }];
         session.apply_settings(next).unwrap();
         let pad = session.pad_source_for(11);
@@ -2572,8 +2654,20 @@ mod tests {
         session.note_pad_connected(7, "pad-first-parked");
         session.note_pad_connected(8, "pad-second-assigned");
         let mut next = session.settings_snapshot().clone();
-        next.shared.input.gamepad.pad_ports[0].slot = None;
-        next.shared.input.gamepad.pad_ports[1].slot = Some(0);
+        next.shared
+            .input
+            .gamepad
+            .pad_ports
+            .get_mut("pad-first-parked")
+            .unwrap()
+            .slot = None;
+        next.shared
+            .input
+            .gamepad
+            .pad_ports
+            .get_mut("pad-second-assigned")
+            .unwrap()
+            .slot = Some(0);
         session.apply_settings(next).unwrap();
         let second = session.pad_source_for(8);
         assert_eq!(session.primary_pad_source(), Some(second));
@@ -2598,7 +2692,13 @@ mod tests {
         session.note_pad_connected(9, "pad-trigger-test");
         let pad = session.pad_source_for(9);
         let mut next = session.settings_snapshot().clone();
-        next.shared.input.gamepad.pad_ports[0].slot = Some(0);
+        next.shared
+            .input
+            .gamepad
+            .pad_ports
+            .get_mut("pad-trigger-test")
+            .unwrap()
+            .slot = Some(0);
         session.apply_settings(next).unwrap();
         session.handle_source_axis(pad, GamepadAxis::LeftTrigger, 0.95);
         assert!(
@@ -2758,14 +2858,14 @@ mod tests {
         let mut next = session.settings_snapshot().clone();
         let system = session.active_system_id_box().expect("test system active");
         let mut system_settings = SystemInputSettings::default();
-        system_settings
-            .pad_bindings
-            .resize_with(1, Default::default);
-        system_settings.pad_bindings[0] = vec![PadBinding::new(
-            "test.topology.slot",
-            PersistedControlId::digital("test.topology.a"),
-            StandardButton::DpadUp,
-        )];
+        system_settings.pad_bindings.insert(
+            "test-pad-11".to_string(),
+            vec![PadBinding::new(
+                "test.topology.slot",
+                PersistedControlId::digital("test.topology.a"),
+                StandardButton::DpadUp,
+            )],
+        );
         next.shared.input.systems.insert(system, system_settings);
         session.apply_settings(next).unwrap();
         let attachment = AttachmentId::new("test.topology.slot");
@@ -2792,7 +2892,13 @@ mod tests {
         // Hat off: the same press parks, the release unstrands cleanly,
         // and the stick substitute still drives through its axis holder.
         let mut next = session.settings_snapshot().clone();
-        next.shared.input.gamepad.pad_ports[0].dpad_enabled = false;
+        next.shared
+            .input
+            .gamepad
+            .pad_ports
+            .get_mut("test-pad-11")
+            .unwrap()
+            .dpad_enabled = false;
         session.apply_settings(next).unwrap();
         session.handle_source_button(pad, SourceButtonId::Pad(StandardButton::DpadUp), true);
         assert!(
@@ -2831,7 +2937,13 @@ mod tests {
         // substitute held from the tilt above releases instead of
         // stranding (neutral flows through the same release path).
         let mut next = session.settings_snapshot().clone();
-        next.shared.input.gamepad.pad_ports[0].left_stick_enabled = false;
+        next.shared
+            .input
+            .gamepad
+            .pad_ports
+            .get_mut("test-pad-11")
+            .unwrap()
+            .left_stick_enabled = false;
         session.apply_settings(next).unwrap();
         session.handle_source_axis(pad, GamepadAxis::LeftStickX, 0.8);
         assert_eq!(
@@ -2876,13 +2988,12 @@ mod tests {
         assert_eq!(session.pad_topology_revision(), 2, "connects bump revision");
         let live = session.live_pads();
         assert_eq!(live.len(), 2, "both connects list live");
-        assert_eq!(live[0].0, 0, "session order, not connect order");
-        assert_eq!(live[0].1, "pad-a");
-        assert_eq!(live[1], (1, "pad-b".to_string()));
+        assert_eq!(live[0], "pad-a", "boot order, not connect scramble");
+        assert_eq!(live[1], "pad-b");
         assert_eq!(
-            session.pad_device_for_index(1),
+            session.pad_device_for_descriptor("pad-b"),
             Some(12),
-            "index resolves back to its device"
+            "descriptor resolves back to its device"
         );
         session.note_pad_disconnected(11);
         assert_eq!(
@@ -2892,11 +3003,14 @@ mod tests {
         );
         let live = session.live_pads();
         assert_eq!(live.len(), 1, "disconnect drops from the live list");
-        assert_eq!(live[0].0, 1, "the survivor keeps its session index");
+        assert_eq!(live[0], "pad-b", "the survivor stays listed");
         session.note_pad_connected(13, "pad-a");
         let live = session.live_pads();
         assert_eq!(live.len(), 2, "reconnect lists again");
-        assert_eq!(live[0].0, 0, "reconnect reuses its stable index");
+        assert!(
+            live.contains(&"pad-a".to_string()),
+            "reconnect reuses its device identity"
+        );
     }
 
     #[test]

@@ -21,7 +21,7 @@ mod tests {
         ShortcutBinding {
             action,
             key,
-            pads: Vec::new(),
+            pads: Default::default(),
         }
     }
 

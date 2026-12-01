@@ -183,28 +183,21 @@ struct KeyboardMaps {
     source: HashMap<nerust_input_traits::Key, (AttachmentId, DigitalControlId)>,
 }
 
-/// Pad routing tables: affinity order, descriptor mirror, live device
-/// ids, per-pad overrides, and the pad shortcut map. Order holds
-/// `PadGuid`s minted from stable device descriptors (falling back to
-/// transient ids when no connect event arrived yet); descriptors survive
-/// device-id reuse and reconnects, and the construction seed replays the
-/// persisted known-device list, so a pad keeps its index (and its
-/// persisted port) across restarts too. Guids are `Copy`: the input hot
-/// path never allocates.
+/// Pad routing tables: live device ids, per-device overrides, and the
+/// pad shortcut map. Everything keys on the stable `PadGuid` minted
+/// from the device descriptor (falling back to transient ids when no
+/// connect event arrived yet); descriptors survive device-id reuse and
+/// reconnects, so a pad keeps its slot and overrides across both — and
+/// across restarts, since the settings rows name the same descriptors.
+/// Guids are `Copy`: the input hot path never allocates.
 struct PadTopology {
-    /// Pad affinity order: `order[i]` is pad `i` for the persisted
-    /// `pad_ports` table. Persisted known devices seed the front at
-    /// construction; new devices append in connect order.
+    /// Boot display order for the settings dialog and the vault mirror:
+    /// first-connect order, append-only with reconnect reuse. Display
+    /// only — gameplay and settings never index by it.
     order: Vec<PadGuid>,
-    /// Position index for `order`: hot button/axis paths read O(1)
-    /// instead of scanning. Rebuilt on connect mutations only (cold).
-    order_index: HashMap<PadGuid, usize>,
-    /// Descriptor mirror of `order`, same positions, transients skipped:
-    /// the settings vault (which never sees connect events) sorts its
-    /// display list by this so a reconnect can never skew a pad onto
-    /// another pad's slot, deadzone, or overrides. Updated atomically
-    /// with `order` in `note_pad_connected`.
-    descriptor_order: Vec<String>,
+    /// Descriptor per guid: display names plus the vault sort mirror.
+    /// Filled on connect, never pruned (a reconnect reuses its slot).
+    descriptors: HashMap<PadGuid, String>,
     /// Live frontend device id to pad guid. Dropped on disconnect; the
     /// order entry stays so a reconnect reuses the index.
     device_ids: HashMap<i32, PadGuid>,
@@ -212,19 +205,17 @@ struct PadTopology {
     /// settings dialog can poll one integer per frame and only rebuild
     /// its pad list when something actually changed.
     revision: u64,
-    /// Per-pad game-button overrides: pad order index → position button →
+    /// Per-device game-button overrides: pad guid → position button →
     /// override plus the rebind-fused dpad context, so commits never
     /// walk the topology per edge. Sparse (only remapped pairs).
     /// Absolute attachments (like keyboard bindings): an explicit entry
     /// wins over the pad's player-slot routing.
-    /// Sized at every rebind to cover the live order and the settings
-    /// tables; missing rows read as defaults (no overrides, deadzone 10,
-    /// hat on), so a pad that outgrows the last rebind still plays.
-    binding_map: Vec<HashMap<StandardButton, PadOverride>>,
+    /// Missing devices read as empty (no overrides), never a neighbor.
+    binding_map: HashMap<PadGuid, HashMap<StandardButton, PadOverride>>,
 
-    /// Per-pad button → shortcut action (first binding wins per pad).
+    /// Per-device button → shortcut action (first binding wins per pad).
     /// Parked pads never consult it (see the slot gate).
-    shortcut_map: HashMap<(usize, StandardButton), ShortcutAction>,
+    shortcut_map: HashMap<(PadGuid, StandardButton), ShortcutAction>,
 }
 
 /// One pad-button override with its dpad context fused at rebind.
@@ -263,15 +254,15 @@ struct InputDept {
     /// decides what an axis means.
     stick_substitute: [bool; 2],
     trigger_alias: bool,
-    /// Assigned player slot per pad order index, rebuilt at every
-    /// rebind. Sparse: unassigned pads simply have no entry.
-    pad_slot: HashMap<usize, usize>,
-    /// Per-pad stick deadzone as a fraction, hat enable, and stick
+    /// Assigned player slot per pad guid, rebuilt at every rebind.
+    /// Sparse: unassigned pads simply have no entry.
+    pad_slot: HashMap<PadGuid, usize>,
+    /// Per-device stick deadzone as a fraction, hat enable, and stick
     /// enables, snapshotted from the settings table at every rebind.
-    /// Sparse like the slot table: missing rows read as defaults.
-    pad_deadzone: HashMap<usize, f32>,
-    pad_hat: HashMap<usize, bool>,
-    pad_stick: HashMap<usize, [bool; 2]>,
+    /// Sparse like the slot table: missing devices read as defaults.
+    pad_deadzone: HashMap<PadGuid, f32>,
+    pad_hat: HashMap<PadGuid, bool>,
+    pad_stick: HashMap<PadGuid, [bool; 2]>,
     /// Abstract→(attachment, control, dpad) routes for the live
     /// assignments, fused at every rebind. Press/release edges resolve
     /// here instead of walking the topology per edge.
@@ -290,11 +281,10 @@ impl InputDept {
             },
             pads: PadTopology {
                 order: Vec::new(),
-                order_index: HashMap::new(),
-                descriptor_order: Vec::new(),
+                descriptors: HashMap::new(),
                 device_ids: HashMap::new(),
                 revision: 0,
-                binding_map: Vec::new(),
+                binding_map: HashMap::new(),
                 shortcut_map: HashMap::new(),
             },
             pressed: HashSet::new(),
@@ -365,8 +355,8 @@ impl InputDept {
     }
 
     /// Rebuild the shortcut lookup maps from the unified binding table.
-    /// First entry wins per key and per (pad, button); parked pads never
-    /// consult the pad map (slot gate).
+    /// First entry wins per key and per (device, button); parked pads
+    /// never consult the pad map (slot gate).
     pub(crate) fn rebuild_shortcut_maps(&mut self, bindings: &[ShortcutBinding]) {
         self.keys.shortcut_map.clear();
         self.pads.shortcut_map.clear();
@@ -377,15 +367,11 @@ impl InputDept {
             if let Some(key) = binding.key {
                 self.keys.shortcut_map.entry(key).or_insert(binding.action);
             }
-            for (pad, button) in binding
-                .pads
-                .iter()
-                .enumerate()
-                .filter_map(|(pad, button)| button.map(|button| (pad, button)))
-            {
+            for (device, button) in binding.pads.iter() {
+                let guid = PadTopology::guid_for_descriptor(device);
                 self.pads
                     .shortcut_map
-                    .entry((pad, button))
+                    .entry((guid, *button))
                     .or_insert(binding.action);
             }
         }
@@ -398,23 +384,22 @@ impl InputDept {
     /// to the same Copy ids the hot path keys on.
     pub(crate) fn rebuild_pad_binding_map(
         &mut self,
-        bindings: Option<&[Vec<nerust_settings_core::model::input::PadBinding>]>,
+        bindings: Option<
+            &std::collections::BTreeMap<
+                String,
+                Vec<nerust_settings_core::model::input::PadBinding>,
+            >,
+        >,
     ) {
-        // Open tables: size to the widest side (live order or settings),
-        // so a pad that outgrows either still resolves; missing rows stay
-        // empty (no overrides), never alias a neighbor.
-        let mut width = self.pads.order.len();
-        if let Some(tables) = bindings {
-            width = width.max(tables.len());
-        }
-        self.pads.binding_map.resize_with(width, Default::default);
-        for map in &mut self.pads.binding_map {
-            map.clear();
-        }
+        // Device-keyed, sparse by construction: missing devices resolve
+        // empty (no overrides), never a neighbor.
+        self.pads.binding_map.clear();
         let Some(tables) = bindings else {
             return;
         };
-        for (map, entries) in self.pads.binding_map.iter_mut().zip(tables.iter()) {
+        for (device, entries) in tables.iter() {
+            let guid = PadTopology::guid_for_descriptor(device);
+            let map = self.pads.binding_map.entry(guid).or_default();
             for binding in entries {
                 let nerust_settings_core::model::input::PersistedControlId::Digital(control) =
                     &binding.control
@@ -465,19 +450,20 @@ impl InputDept {
         self.pad_stick.clear();
         self.pad_slot.clear();
         let live = self.current_assignments.slots().len();
-        for (index, port) in gamepad.pad_ports.iter().enumerate() {
+        for (device, port) in gamepad.pad_ports.iter() {
+            let guid = PadTopology::guid_for_descriptor(device);
             self.pad_deadzone.insert(
-                index,
+                guid,
                 f32::from(
                     port.deadzone_percent
                         .clamp(0, nerust_settings_core::model::input::DEADZONE_MAX_PERCENT),
                 ) / 100.0,
             );
-            self.pad_hat.insert(index, port.dpad_enabled);
+            self.pad_hat.insert(guid, port.dpad_enabled);
             self.pad_stick
-                .insert(index, [port.left_stick_enabled, port.right_stick_enabled]);
+                .insert(guid, [port.left_stick_enabled, port.right_stick_enabled]);
             if let Some(slot) = port.slot.filter(|_| live > 0).map(|s| s.min(live - 1)) {
-                self.pad_slot.insert(index, slot);
+                self.pad_slot.insert(guid, slot);
             }
         }
         const ABSTRACTS: [AbstractKey; 19] = {
@@ -632,64 +618,28 @@ impl PadTopology {
         PadGuid(bytes)
     }
 
-    /// Mirror upsert for a descriptor. Duplicates never insert. Cold path
-    /// only, so the linear check stays.
-    fn upsert_descriptor(&mut self, descriptor: &str) {
-        if self
-            .descriptor_order
-            .iter()
-            .any(|known| known == descriptor)
-        {
-            return;
-        }
-        self.descriptor_order.push(descriptor.to_string());
+    /// Mirror upsert for a descriptor, keyed by guid. Duplicates never
+    /// insert. Cold path only.
+    fn upsert_descriptor(&mut self, guid: PadGuid, descriptor: &str) {
+        self.descriptors
+            .entry(guid)
+            .or_insert_with(|| descriptor.to_string());
     }
 
-    /// Affinity seed: pre-register known device descriptors (rank order
-    /// from the persisted settings) so a reconnect — even after a
-    /// restart — reuses its rank instead of appending. New devices still
-    /// append in connect order. Idempotent: construction calls it once,
-    /// and already-registered guids keep their index.
-    fn seed_known(&mut self, known: &[String]) {
-        for descriptor in known {
-            let guid = Self::guid_for_descriptor(descriptor);
-            if self.order_index.contains_key(&guid) {
-                continue;
-            }
-            let index = self.order.len();
+    /// Register one descriptor GUID for the display order. Reconnects
+    /// reuse their slot; new devices append. Cold path only (connect).
+    fn register_guid(&mut self, guid: PadGuid) {
+        if !self.order.contains(&guid) {
             self.order.push(guid);
-            self.order_index.insert(guid, index);
-            self.descriptor_order.push(descriptor.clone());
-        }
-    }
-
-    /// Register one descriptor GUID, returning its order index. Cold path
-    /// only (connect); hot paths read `order_index` directly.
-    fn register_guid(&mut self, guid: PadGuid) -> usize {
-        if let Some(&index) = self.order_index.get(&guid) {
-            return index;
-        }
-        let index = self.order.len();
-        self.order.push(guid);
-        self.order_index.insert(guid, index);
-        index
-    }
-
-    /// Order index of one pad: direct map read. Keyboards take no port;
-    /// unknown (pre-connect) pads park since they never enter `order`.
-    fn pad_index(&self, source: SourceId) -> Option<usize> {
-        match source {
-            SourceId::Keyboard(_) => None,
-            SourceId::Pad(guid) => self.order_index.get(&guid).copied(),
         }
     }
 }
 
 impl InputDept {
-    /// Assigned player slot for one pad order index, from the rebind
-    /// snapshot. Missing rows park the pad.
-    fn slot_for_index(&self, index: usize) -> Option<usize> {
-        self.pad_slot.get(&index).copied()
+    /// Assigned player slot for one pad guid, from the rebind
+    /// snapshot. Missing devices park the pad.
+    fn slot_for_guid(&self, guid: PadGuid) -> Option<usize> {
+        self.pad_slot.get(&guid).copied()
     }
 
     /// Assigned player slot for one source: pad order into the persisted
@@ -1090,12 +1040,6 @@ impl SessionHandle {
         };
         result.emu.restore(runtime);
         result.rebuild_key_field_map();
-        // Affinity seed: known devices keep their ranks across restarts,
-        // so per-rank settings rows follow the physical pad.
-        result
-            .input
-            .pads
-            .seed_known(&result.settings.snapshot.shared.input.gamepad.device_order);
         result
             .input
             .rebuild_pad_params(&result.settings.snapshot.shared.input.gamepad);
