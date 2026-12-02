@@ -52,16 +52,21 @@ impl Default for PadState {
 /// GameController input poller, drained once per frame on macOS.
 /// Controllers key by object identity, so hotplug never misattributes
 /// another pad's held state; newcomers stay silent for one frame.
+/// Capability lines re-log whenever the controller set changes: layout
+/// plus the connect-time support flags (motion profile presence,
+/// haptics locality presence). Sensor-level motion detail is only
+/// knowable once the cartridge demands motion and the poller activates
+/// the sensors, so the connect line reports the profile, never more.
 #[derive(Debug, Default)]
 pub(crate) struct GcPadPoller {
     prev: HashMap<usize, PadState>,
-    last_layouts: Vec<(String, PadLayout)>,
+    last_caps: Vec<(String, PadLayout, bool, bool)>,
 }
 
 impl GcPadPoller {
     pub(crate) fn poll(&mut self) -> Vec<Vec<GamepadEvent>> {
         let mut out = Vec::new();
-        let mut layouts = Vec::new();
+        let mut caps = Vec::new();
         let mut next = HashMap::new();
         super::macos::for_each_controller(|controller| {
             // SAFETY: read-only profile/element getters on a live
@@ -77,7 +82,15 @@ impl GcPadPoller {
                     .map(|name| name.to_string())
                     .unwrap_or_default();
                 let layout = gc_layout_for_vendor_name(&vendor);
-                layouts.push((vendor, layout));
+                // Presence only, never activation: querying the profiles
+                // leaves the sensors alone (the motion poller activates
+                // them once the cartridge demands motion).
+                let motion_profile = controller.motion().is_some();
+                let haptics = controller
+                    .haptics()
+                    .map(|haptics| haptics.supportedLocalities().count() > 0)
+                    .unwrap_or(false);
+                caps.push((vendor, layout, motion_profile, haptics));
                 let index = out.len();
                 let mut buttons = [false; BUTTON_COUNT];
                 let mut axes = [0.0; AXIS_COUNT];
@@ -171,11 +184,15 @@ impl GcPadPoller {
             }
         });
         self.prev = next;
-        if layouts != self.last_layouts {
-            for (index, (vendor, layout)) in layouts.iter().enumerate() {
-                log::info!("GameController input {index}: vendor={vendor:?} layout={layout:?}");
+        if caps != self.last_caps {
+            for (index, (vendor, layout, motion_profile, haptics)) in caps.iter().enumerate() {
+                log::info!(
+                    "GameController input {index}: vendor={vendor:?} layout={layout:?} motion_profile={} haptics={}",
+                    if *motion_profile { "yes" } else { "no" },
+                    if *haptics { "yes" } else { "no" },
+                );
             }
-            self.last_layouts = layouts;
+            self.last_caps = caps;
         }
         out
     }
