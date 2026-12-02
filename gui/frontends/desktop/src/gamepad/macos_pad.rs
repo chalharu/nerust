@@ -56,7 +56,8 @@ impl Default for PadState {
 /// plus the connect-time support flags (motion profile presence,
 /// haptics locality presence). Sensor-level motion detail is only
 /// knowable once the cartridge demands motion and the poller activates
-/// the sensors, so the connect line reports the profile, never more.
+/// the sensors, so the connect line reports the profile, never more;
+/// the motion poller logs the detail once when flow starts.
 #[derive(Debug, Default)]
 pub(crate) struct GcPadPoller {
     prev: HashMap<usize, PadState>,

@@ -11,10 +11,14 @@ use super::{cartridge_accel, motion_sample};
 #[derive(Debug, Default)]
 pub(crate) struct GcMotionSource {
     warned_absent: bool,
+    /// One-shot notice when motion starts flowing: sensor detail
+    /// (accel vs gyro) is only knowable once the cartridge demands
+    /// motion and the sensors run, so it logs here, never at connect.
+    announced: bool,
 }
 
 impl GcMotionSource {
-    fn sample_motion(motion: &GCMotion) -> Option<GamepadMotion> {
+    fn sample_motion(motion: &GCMotion) -> Option<(GamepadMotion, bool)> {
         // SAFETY: property getters on a live controller object; no
         // callbacks fire, no aliasing writes happen on this thread.
         unsafe {
@@ -30,24 +34,43 @@ impl GcMotionSource {
                 let rate = motion.rotationRate();
                 [rate.x, rate.y, rate.z]
             });
-            Some(motion_sample(
-                cartridge_accel([gravity.x, gravity.y, gravity.z], [user.x, user.y, user.z]),
-                rotation,
+            // Accel is implied by reaching here; gyro rides along only
+            // when the hardware exposes a rate sensor.
+            Some((
+                motion_sample(
+                    cartridge_accel([gravity.x, gravity.y, gravity.z], [user.x, user.y, user.z]),
+                    rotation,
+                ),
+                rotation.is_some(),
             ))
         }
     }
 
-    fn sample() -> Option<GamepadMotion> {
+    fn sample() -> Option<(GamepadMotion, bool)> {
         super::macos::first_controller(|controller| {
             // SAFETY: read-only profile getter on a live controller.
             unsafe { controller.motion() }.and_then(|motion| Self::sample_motion(&motion))
         })
     }
+
+    fn yesno(value: bool) -> &'static str {
+        if value { "yes" } else { "no" }
+    }
 }
 
 impl MotionSource for GcMotionSource {
     fn poll_motion(&mut self) -> Option<GamepadMotion> {
-        let sample = Self::sample();
+        let (sample, gyro) = match Self::sample() {
+            Some((motion, gyro)) => (Some(motion), gyro),
+            None => (None, false),
+        };
+        if sample.is_some() && !self.announced {
+            self.announced = true;
+            log::info!(
+                "motion sensors active: accel=yes gyro={}",
+                Self::yesno(gyro)
+            );
+        }
         if sample.is_none() && !self.warned_absent {
             self.warned_absent = true;
             log::warn!("no GameController motion available");
