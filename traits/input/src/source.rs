@@ -155,7 +155,7 @@ pub struct PadGuid(pub [u8; 16]);
 #[derive(Debug, Clone, PartialEq)]
 pub enum GamepadEvent {
     Connected {
-        /// Stable identity key: UUID-hex (or legacy name) on desktop,
+        /// Stable identity key: hyphenated uppercase UUID (or legacy name) on desktop,
         /// Kotlin descriptor on Android. Suffixed per unit on collisions.
         descriptor: String,
         /// Human-readable display name for settings rows. `None` when the

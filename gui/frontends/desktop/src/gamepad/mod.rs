@@ -178,7 +178,7 @@ pub(crate) fn trigger_capture_button(axis: GamepadAxis, value: f32) -> Option<St
 }
 
 /// Live-unique settings keys for identical pads, minted where the live
-/// set is visible (the poller). First unit keeps the bare UUID-hex (or
+/// set is visible (the poller). First unit keeps the bare UUID (or
 /// name) base; siblings take the lowest free `base#n`. Suffixes never
 /// move once assigned, and a freed bare key is reusable: re-announcing
 /// the same device keeps its key, disconnects free it. Pure state, no
@@ -229,6 +229,22 @@ impl PadKeyAssigner {
     }
 }
 
+/// Stable identity text for a 128-bit pad UUID: hyphenated uppercase
+/// (`8-4-4-4-12`), so settings keys stay scannable next to the runtime
+/// display names. Lowercase flat hex would round-trip just as well, but
+/// this is what humans read in the file.
+fn uuid_key(uuid: &[u8; 16]) -> String {
+    let flat: String = uuid.iter().map(|byte| format!("{byte:02X}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &flat[0..8],
+        &flat[8..12],
+        &flat[12..16],
+        &flat[16..20],
+        &flat[20..32]
+    )
+}
+
 /// Frame-polled gilrs source: the UI frame loop drains it once per
 /// tick, thread-free.
 pub(crate) struct GilrsPoller {
@@ -239,7 +255,7 @@ pub(crate) struct GilrsPoller {
     /// Already-reported unmapped inputs (`device:detail`). Real hardware
     /// reports first sighting only; repeats stay silent.
     unmapped: std::collections::HashSet<String>,
-    /// Live-unique key mint for identical pads (UUID-hex + `#n`).
+    /// Live-unique key mint for identical pads (hyphenated UUID + `#n`).
     keys: PadKeyAssigner,
 }
 
@@ -282,17 +298,18 @@ impl GilrsPoller {
                 if let Some(vendor) = gamepad.vendor_id() {
                     self.vendors.insert(device, vendor);
                 }
-                // Identity base for the settings row: UUID-hex when the pad
-                // reports one (fixed SDL-GUID rules: bus, VID, PID, version,
-                // so the same unit reconnects to the same key while distinct
-                // units stay apart), else the human name. The per-unit
-                // suffix for identical pads is assigned below, where the
-                // live set is visible.
+                // Identity base for the settings row: hyphenated
+                // uppercase UUID when the pad reports one (fixed SDL-GUID
+                // rules: bus, VID, PID, version, so the same unit
+                // reconnects to the same key while distinct units stay
+                // apart), else the human name. The per-unit suffix for
+                // identical pads is assigned below, where the live set
+                // is visible.
                 let uuid = gamepad.uuid();
                 let base = if uuid == [0; 16] {
                     gamepad.name().to_owned()
                 } else {
-                    uuid.iter().map(|byte| format!("{byte:02x}")).collect()
+                    uuid_key(&uuid)
                 };
                 let descriptor = self.keys.assign(device, &base);
                 // One line per connect: name/vendor/uuid pin the SDL
@@ -302,11 +319,7 @@ impl GilrsPoller {
                     "pad connected: device={device} key={descriptor} name={:?} vendor={:?} uuid={} mapping={:?}",
                     gamepad.name(),
                     gamepad.vendor_id(),
-                    gamepad
-                        .uuid()
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>(),
+                    uuid_key(&gamepad.uuid()),
                     gamepad.mapping_source(),
                 );
                 GamepadEvent::Connected {
@@ -680,6 +693,15 @@ mod tests {
         );
         assert_eq!(gc_layout_for_vendor_name("8BitDo Pro 2"), PadLayout::Xbox);
         assert_eq!(gc_layout_for_vendor_name(""), PadLayout::Xbox);
+    }
+
+    #[test]
+    fn uuid_keys_render_hyphenated_uppercase() {
+        let uuid: [u8; 16] = [
+            0x03, 0x00, 0x00, 0x00, 0x5e, 0x04, 0x00, 0x00, 0xfd, 0x02, 0x00, 0x00, 0x03, 0x09,
+            0x00, 0x00,
+        ];
+        assert_eq!(uuid_key(&uuid), "03000000-5E04-0000-FD02-000003090000");
     }
 
     #[test]

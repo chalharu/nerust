@@ -239,7 +239,7 @@ impl SessionHandle {
             log::warn!("ignoring pad connect with empty descriptor or negative id {device_id}");
             return;
         }
-        // Keys arrive final from the producer: UUID-hex (or legacy name)
+        // Keys arrive final from the producer: hyphenated UUID (or legacy name)
         // with a per-unit suffix on collisions, minted where the live set
         // is visible. Equal keys merge here (id reuse/aliasing); distinct
         // keys never alias, so identical units keep independent rows.
