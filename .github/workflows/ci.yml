@@ -115,7 +115,23 @@ jobs:
           ANDROID_VERSION_NAME: 0.1.0-dev
         run: |
           chmod +x packaging/android/package.sh packaging/android/gradlew
-          packaging/android/package.sh
+          # Gradle plugin resolution (plugins.gradle.org) intermittently
+          # fails with transient "not found" errors. The build is
+          # idempotent (incremental cargo/gradle), so retry the script
+          # instead of failing the job, mirroring install-cargo-ndk.sh.
+          # (The e2e job is intentionally left alone: the emulator-runner
+          # action executes `script` under /usr/bin/sh line by line, so
+          # multi-line control flow breaks it.)
+          for attempt in 1 2 3; do
+            if packaging/android/package.sh; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "package.sh attempt $attempt/3 failed; retrying in 30s..."
+            sleep 30
+          done
       - name: Run Android JVM unit tests
         run: |
           cd packaging/android
