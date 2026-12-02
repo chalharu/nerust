@@ -694,11 +694,15 @@ impl MainHost {
         if let Some(editor) = self.settings_editor.borrow().clone() {
             let revision = self.application.borrow().session().pad_topology_revision();
             if editor.pad_revision() != revision {
-                let (live, layouts) = {
+                let (live, layouts, committed) = {
                     let app = self.application.borrow();
-                    (app.session().live_pads(), app.session().pad_layouts())
+                    (
+                        app.session().live_pads(),
+                        app.session().pad_layouts(),
+                        app.session().committed_snapshot(),
+                    )
                 };
-                editor.sync_pads(revision, live, layouts);
+                editor.sync_pads(revision, live, layouts, &committed);
             }
         }
         for cut in cuts {

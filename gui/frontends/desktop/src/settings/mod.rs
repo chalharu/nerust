@@ -112,6 +112,65 @@ fn apply_reset_scope(
     }
 }
 
+/// Adopt live-only pad rows into a dialog-side snapshot (draft or
+/// baseline): devices the session connected while the dialog was open
+/// carry their claim, display name, mappings, and seeded shortcuts here,
+/// so the open dialog shows Player 1 (not unassigned) and saving keeps
+/// the claim instead of wiping it. Draft-known devices stay untouched,
+/// so in-progress user edits never lose to a hotplug.
+fn adopt_live_pad_rows(target: &mut SettingsSnapshot, live: &SettingsSnapshot) {
+    let fresh: Vec<String> = live
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .keys()
+        .filter(|device| !target.shared.input.gamepad.pad_ports.contains_key(*device))
+        .cloned()
+        .collect();
+    if fresh.is_empty() {
+        return;
+    }
+    let live_gamepad = &live.shared.input.gamepad;
+    let gamepad = &mut target.shared.input.gamepad;
+    for device in &fresh {
+        if let Some(row) = live_gamepad.pad_ports.get(device) {
+            gamepad.pad_ports.insert(device.clone(), *row);
+        }
+        if let Some(name) = live_gamepad.pad_names.get(device) {
+            gamepad.pad_names.insert(device.clone(), name.clone());
+        }
+    }
+    for (system, live_system) in live.shared.input.systems.iter() {
+        if let Some(system_settings) = target.shared.input.systems.get_mut(system) {
+            for device in &fresh {
+                if let Some(bindings) = live_system.pad_bindings.get(device) {
+                    system_settings
+                        .pad_bindings
+                        .entry(device.clone())
+                        .or_insert_with(|| bindings.clone());
+                }
+            }
+        }
+    }
+    for binding in target.shared.input.shortcuts.keyboard.iter_mut() {
+        if let Some(live_binding) = live
+            .shared
+            .input
+            .shortcuts
+            .keyboard
+            .iter()
+            .find(|candidate| candidate.action == binding.action)
+        {
+            for device in &fresh {
+                if let Some(button) = live_binding.pads.get(device) {
+                    binding.pads.entry(device.clone()).or_insert(*button);
+                }
+            }
+        }
+    }
+}
+
 /// Validation issues rendered in the draft language at the call site.
 /// The view model only carries structured kinds; text resolves here
 /// against the terminal (`SystemDefault` follows the OS locale). Device
@@ -330,19 +389,29 @@ impl Editor {
     /// Called once per frame while the dialog is open; the revision check
     /// makes unchanged frames free (no string clones). Layouts ride the
     /// live device list, so validation caps stay keyed by device; display
-    /// names ride the committed snapshot the connect already wrote.
+    /// names ride the committed snapshot the connect already wrote (the
+    /// dialog draft predates the connect, so it cannot supply them).
+    /// Live-only rows merge into the draft and the baseline together, so
+    /// the open dialog shows the fresh claim and saving keeps it; the
+    /// merge skips draft-known devices, leaving user edits alone.
     pub(crate) fn sync_pads(
         &self,
         revision: u64,
         live: Vec<String>,
         layouts: std::collections::BTreeMap<String, PadLayout>,
+        committed: &SettingsSnapshot,
     ) -> bool {
         if revision == self.pad_revision.get() {
             return false;
         }
         self.pad_revision.set(revision);
-        let snapshot = self.vm.snapshot();
-        let live = pad_entries(live, &layouts, &snapshot.shared.input.gamepad.pad_names);
+        if let Err(error) = self.vm.restore_scope(committed, |draft, live| {
+            adopt_live_pad_rows(draft, live);
+        }) {
+            log::warn!("hotplug pad sync failed: {error}");
+        }
+        adopt_live_pad_rows(&mut self.baseline.borrow_mut(), committed);
+        let live = pad_entries(live, &layouts, &committed.shared.input.gamepad.pad_names);
         let keys: Vec<String> = live
             .iter()
             .map(|entry| format!("pad-{}", entry.device))

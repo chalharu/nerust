@@ -1168,10 +1168,12 @@ mod tests {
     /// vault); layouts ride the same poll. Revision 1: the headless
     /// adapter sits at topology zero.
     fn sync_test_pads(editor: &Rc<Editor>) {
+        let committed = editor.vm.snapshot();
         editor.sync_pads(
             1,
             TEST_PAD_NAMES.iter().map(|name| name.to_string()).collect(),
             test_layouts(&TEST_PAD_NAMES),
+            &committed,
         );
     }
     fn test_layouts(names: &[&str]) -> std::collections::BTreeMap<String, PadLayout> {
@@ -1520,6 +1522,7 @@ mod tests {
         assert_eq!(snapshot.system_selection.get(), target);
         // A hotplug rebuild replaces the blocks but not the Editor-owned
         // selection store, so the open console tab stays put.
+        let committed = editor.vm.snapshot();
         editor.sync_pads(
             2,
             ["Alpha Pad", "Beta Pad", "Gamma Pad"]
@@ -1527,6 +1530,7 @@ mod tests {
                 .map(str::to_string)
                 .collect(),
             test_layouts(&["Alpha Pad", "Beta Pad", "Gamma Pad"]),
+            &committed,
         );
         let rebuilt = gamepads_blocks(&editor, &capture, &clear).get();
         assert_eq!(rebuilt.len(), 3, "hotplug grows the blocks");
@@ -1551,7 +1555,12 @@ mod tests {
             "dialog opens with no pads"
         );
         assert!(
-            editor.sync_pads(1, vec!["Hot Pad".to_string()], test_layouts(&["Hot Pad"]),),
+            editor.sync_pads(
+                1,
+                vec!["Hot Pad".to_string()],
+                test_layouts(&["Hot Pad"]),
+                &editor.vm.snapshot(),
+            ),
             "connect reports a change"
         );
         let blocks = gamepads_blocks(&editor, &capture, &clear).get();
@@ -1559,20 +1568,104 @@ mod tests {
         assert_eq!(blocks[0].model.snapshot().label.get(), "Hot Pad");
         assert_eq!(blocks[0].model.snapshot().tab_label, "Hot Pad");
         assert!(
-            !editor.sync_pads(1, vec!["Hot Pad".to_string()], test_layouts(&["Hot Pad"]),),
+            !editor.sync_pads(
+                1,
+                vec!["Hot Pad".to_string()],
+                test_layouts(&["Hot Pad"]),
+                &editor.vm.snapshot(),
+            ),
             "identical resync is a no-op"
         );
         // Disconnect drops the block instead of stranding a stale entry.
-        assert!(editor.sync_pads(2, vec![], std::collections::BTreeMap::new()));
+        assert!(editor.sync_pads(
+            2,
+            vec![],
+            std::collections::BTreeMap::new(),
+            &editor.vm.snapshot()
+        ));
         assert!(
             gamepads_blocks(&editor, &capture, &clear).get().is_empty(),
             "disconnect removes the block"
         );
-        assert!(editor.sync_pads(3, vec![String::new()], test_layouts(&[""])));
+        assert!(editor.sync_pads(
+            3,
+            vec![String::new()],
+            test_layouts(&[""]),
+            &editor.vm.snapshot()
+        ));
         let blocks = gamepads_blocks(&editor, &capture, &clear).get();
         assert!(
             blocks[0].model.snapshot().label.get().is_empty(),
             "empty descriptors stay empty (connects reject them)"
+        );
+    }
+
+    /// Connect-while-open adopts the committed row: a first pad arriving
+    /// after the dialog opened shows its vault name (never the UUID-hex
+    /// key) and its claimed Player 1 (never unassigned), and the draft
+    /// keeps the row so saving preserves the claim instead of wiping it.
+    #[test]
+    fn hotplug_adopts_committed_claim_and_name() {
+        let (editor, _adapter, _dir) = headless_editor();
+        let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
+        let capture = noop_capture(&executor);
+        let clear = noop_capture(&executor);
+        // Dialog opened with no pads; the session connect claims Player 1
+        // and writes the display name to the committed snapshot.
+        let mut committed = editor.vm.snapshot();
+        committed
+            .shared
+            .input
+            .gamepad
+            .pad_ports
+            .insert("0300uuidhex".to_string(), Default::default());
+        committed
+            .shared
+            .input
+            .gamepad
+            .pad_ports
+            .get_mut("0300uuidhex")
+            .expect("inserted row")
+            .slot = Some(0);
+        committed
+            .shared
+            .input
+            .gamepad
+            .pad_names
+            .insert("0300uuidhex".to_string(), "Real Pad".to_string());
+        assert!(
+            editor.sync_pads(
+                1,
+                vec!["0300uuidhex".to_string()],
+                test_layouts(&["0300uuidhex"]),
+                &committed,
+            ),
+            "connect reports a change"
+        );
+        let blocks = gamepads_blocks(&editor, &capture, &clear).get();
+        assert_eq!(blocks.len(), 1, "connected pad gains a block");
+        assert_eq!(blocks[0].model.snapshot().label.get(), "Real Pad");
+        assert_eq!(blocks[0].model.snapshot().tab_label, "Real Pad");
+        let assignment = blocks[0]
+            .model
+            .snapshot()
+            .assignment
+            .clone()
+            .expect("assignment row renders");
+        assert_eq!(
+            assignment.model.snapshot().selected.get(),
+            "0",
+            "fresh claim reads Player 1, not unassigned"
+        );
+        // The draft keeps the adopted row, so a later save preserves the
+        // session claim instead of wiping it.
+        assert_eq!(
+            editor.vm.snapshot().shared.input.gamepad.pad_ports["0300uuidhex"].slot,
+            Some(0)
+        );
+        assert_eq!(
+            editor.vm.snapshot().shared.input.gamepad.pad_names["0300uuidhex"],
+            "Real Pad"
         );
     }
 
@@ -1596,18 +1689,22 @@ mod tests {
     #[test]
     fn gamepad_disconnect_resets_dangling_tab_selection() {
         let (editor, _adapter, _dir) = headless_editor();
+        let committed = editor.vm.snapshot();
         editor.sync_pads(
             1,
             vec!["Alpha Pad".to_string(), "Beta Pad".to_string()],
             test_layouts(&["Alpha Pad", "Beta Pad"]),
+            &committed,
         );
         let _ = editor
             .gamepads_page
             .update(|page: &mut String| *page = "pad-Beta Pad".to_string());
+        let committed = editor.vm.snapshot();
         assert!(editor.sync_pads(
             2,
             vec!["Alpha Pad".to_string()],
             test_layouts(&["Alpha Pad"]),
+            &committed,
         ));
         assert_eq!(
             editor.gamepads_page.with(|page| page.clone()),
@@ -1629,6 +1726,7 @@ mod tests {
             .gamepads
             .set_pad_port("Sony Pad", Some(0))
             .expect("pad assigns");
+        let committed = editor.vm.snapshot();
         editor.sync_pads(
             1,
             vec!["Sony Pad".to_string()],
@@ -1636,6 +1734,7 @@ mod tests {
                 "Sony Pad".to_string(),
                 PadLayout::for_vendor(Some(SONY_VENDOR_ID)),
             )]),
+            &committed,
         );
         let blocks = gamepads_blocks(&editor, &capture, &clear).get();
         assert_eq!(blocks.len(), 1);
@@ -1693,10 +1792,12 @@ mod tests {
         let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
         let capture = noop_capture(&executor);
         let clear = noop_capture(&executor);
+        let committed = editor.vm.snapshot();
         editor.sync_pads(
             1,
             vec!["Alpha Pad".to_string()],
             test_layouts(&["Alpha Pad"]),
+            &committed,
         );
         editor
             .vm
@@ -1746,10 +1847,12 @@ mod tests {
         let capture = noop_capture(&executor);
         let clear = noop_capture(&executor);
         // Two pads live so the other pad's independence is observable.
+        let committed = editor.vm.snapshot();
         editor.sync_pads(
             1,
             vec!["Alpha Pad".to_string(), "Beta Pad".to_string()],
             test_layouts(&["Alpha Pad", "Beta Pad"]),
+            &committed,
         );
         let target = CaptureTarget::PadShortcut {
             pad: "Alpha Pad".to_string(),

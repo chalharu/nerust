@@ -116,6 +116,14 @@ impl SessionAdapter {
             .collect()
     }
 
+    /// Committed settings snapshot for the settings dialog hotplug
+    /// sync: connect-time pad rows (slot claim, display name) land here
+    /// first, so the open dialog adopts them instead of rendering UUID
+    /// keys and unassigned slots from its stale draft.
+    pub(crate) fn committed_snapshot(&self) -> SettingsSnapshot {
+        self.session.settings_snapshot().clone()
+    }
+
     pub(crate) fn ppu_live_begin(
         &self,
         generation: Option<u64>,
