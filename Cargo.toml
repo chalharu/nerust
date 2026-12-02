@@ -197,7 +197,7 @@ nerust_sound_filter = { path = "sound/filter" }
 nerust_sound_spectrum = { path = "sound/spectrum" }
 nerust_system_traits = { path = "traits/system" }
 nerust_timer = { path = "timer" }
-panechord = { git = "https://github.com/chalharu/panechord", rev = "58df235f610cb753e47efe24fd4cc211884d9230" }
+panechord = { git = "https://github.com/chalharu/panechord", rev = "5cc7d23e67d4c684b1179182b06bbc7c0ce28913" }
 png = { version = "=0.18.1" }
 pollster = { version = "=1.0.3" }
 raw-window-handle = { version = "=0.6.2" }
