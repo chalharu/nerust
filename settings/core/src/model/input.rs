@@ -24,10 +24,11 @@ pub struct InputSettings {
 /// Pad-level preferences shared by every system.
 ///
 /// Device-keyed tables, not fixed ports: one row per physical pad.
-/// Keys are UUID-hex bases with a per-unit ` #n` suffix on collisions
-/// (same model twice); legacy human names only survive as the fallback
-/// base when a pad reports a zero UUID. Display names ride separately
-/// in `pad_names` so keys stay stable while labels stay readable.
+/// Keys are hyphenated uppercase UUID bases with a per-unit ` #n`
+/// suffix on collisions (same model twice); legacy human names only
+/// survive as the fallback base when a pad reports a zero UUID.
+/// Display names ride memory only (`pad_names`, never serialized),
+/// so keys stay stable while labels stay readable.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct GamepadSettings {
@@ -35,9 +36,11 @@ pub struct GamepadSettings {
     /// key. Missing devices park; rows materialize on connect.
     #[serde(default)]
     pub pad_ports: BTreeMap<String, PadPort>,
-    /// Display name per device key, written on connect. Settings rows
-    /// outlive disconnects, and keys alone (UUID-hex) are unreadable.
-    #[serde(default)]
+    /// Display name per device key, written on connect. Runtime-only:
+    /// stale rows need it in memory (a disconnected pad has no hardware
+    /// to ask), but persisting it only bloats the file, so it never
+    /// serializes. Files that still carry it keep loading.
+    #[serde(default, skip_serializing)]
     pub pad_names: BTreeMap<String, String>,
 }
 
@@ -428,6 +431,29 @@ mod tests {
         assert!(
             migrated.left_stick_enabled && migrated.right_stick_enabled,
             "missing stick flags default on"
+        );
+    }
+
+    #[test]
+    fn pad_names_stay_runtime_only() {
+        // Display names ride memory for stale rows, never the file: the
+        // serialized form omits them, while legacy files that still carry
+        // them keep loading into memory.
+        let mut gamepad = super::GamepadSettings::default();
+        gamepad
+            .pad_names
+            .insert("some-key".to_string(), "Some Pad".to_string());
+        let serialized = serde_json::to_string(&gamepad).expect("settings serialize");
+        assert!(
+            !serialized.contains("pad_names"),
+            "display names never persist: {serialized}"
+        );
+        let loaded: super::GamepadSettings =
+            serde_json::from_str(r#"{"pad_names": {"some-key": "Some Pad"}}"#)
+                .expect("legacy save parses");
+        assert_eq!(
+            loaded.pad_names.get("some-key").map(String::as_str),
+            Some("Some Pad")
         );
     }
 
