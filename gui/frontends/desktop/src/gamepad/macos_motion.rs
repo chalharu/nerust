@@ -10,7 +10,10 @@ use super::{cartridge_accel, motion_sample};
 /// re-reads the controller list, so hotplug needs no bookkeeping.
 #[derive(Debug, Default)]
 pub(crate) struct GcMotionSource {
-    warned_absent: bool,
+    /// Last reported no-data outcome. Compared, not latched: the first
+    /// demanded frames can race controller discovery (empty list), so a
+    /// `None` report must not silence the settled state that follows.
+    warned_state: Option<String>,
     /// One-shot notice when motion starts flowing: sensor detail
     /// (accel vs gyro) is only knowable once the cartridge demands
     /// motion and the sensors run, so it logs here, never at connect.
@@ -90,11 +93,21 @@ impl MotionSource for GcMotionSource {
                 Self::yesno(gyro)
             );
         }
-        if sample.is_none() && !self.warned_absent {
-            self.warned_absent = true;
-            match Self::describe() {
-                Some(state) => log::warn!("no GameController motion available ({state})"),
-                None => log::warn!("no GameController motion available"),
+        if sample.is_none() {
+            // Report on change, not once: early demanded frames can race
+            // controller discovery, and a latched empty-list report would
+            // silence the settled failure that actually matters.
+            let state = Self::describe();
+            if self.warned_state.as_ref() != state.as_ref() {
+                self.warned_state = state.clone();
+                match state {
+                    Some(detail) => {
+                        log::warn!("no GameController motion available ({detail})")
+                    }
+                    None => log::warn!(
+                        "no GameController motion available (no motion profile in controller list)"
+                    ),
+                }
             }
         }
         sample
