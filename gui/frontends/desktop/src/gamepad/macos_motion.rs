@@ -18,18 +18,28 @@ pub(crate) struct GcMotionSource {
     /// (accel vs gyro) is only knowable once the cartridge demands
     /// motion and the sensors run, so it logs here, never at connect.
     announced: bool,
+    /// One-shot notice when this poller invokes sensor activation: the
+    /// `active=yes` flag alone only proves the readback, so the call
+    /// itself logs once to prove it ran.
+    announced_activation: bool,
 }
 
 impl GcMotionSource {
-    fn sample_motion(motion: &GCMotion) -> Option<(GamepadMotion, bool)> {
-        // SAFETY: property getters on a live controller object; no
-        // callbacks fire, no aliasing writes happen on this thread.
+    /// Convert one motion profile, reporting whether this poll invoked
+    /// sensor activation alongside the sample. The flag travels with the
+    /// return so the one-shot call log fires exactly once, no statics.
+    fn sample_motion(motion: &GCMotion) -> (Option<(GamepadMotion, bool)>, bool) {
+        // SAFETY: property getters on a live controller object, plus the
+        // documented activation setter; no callbacks fire, no aliasing
+        // writes happen on this thread.
         unsafe {
+            let mut activated = false;
             if motion.sensorsRequireManualActivation() && !motion.sensorsActive() {
                 motion.setSensorsActive(true);
+                activated = true;
             }
             if !motion.hasGravityAndUserAcceleration() {
-                return None;
+                return (None, activated);
             }
             let gravity = motion.gravity();
             let user = motion.userAcceleration();
@@ -39,21 +49,37 @@ impl GcMotionSource {
             });
             // Accel is implied by reaching here; gyro rides along only
             // when the hardware exposes a rate sensor.
-            Some((
-                motion_sample(
-                    cartridge_accel([gravity.x, gravity.y, gravity.z], [user.x, user.y, user.z]),
-                    rotation,
-                ),
-                rotation.is_some(),
-            ))
+            (
+                Some((
+                    motion_sample(
+                        cartridge_accel(
+                            [gravity.x, gravity.y, gravity.z],
+                            [user.x, user.y, user.z],
+                        ),
+                        rotation,
+                    ),
+                    rotation.is_some(),
+                )),
+                activated,
+            )
         }
     }
 
-    fn sample() -> Option<(GamepadMotion, bool)> {
-        super::macos::first_controller(|controller| {
+    fn sample() -> (Option<(GamepadMotion, bool)>, bool) {
+        // Fall-through preserved: a profiled controller with no data
+        // yields to the next controller, exactly like the sample-only
+        // days. The activation flag ORs across every visited profile,
+        // so the one-shot call log fires even when no pad yields data.
+        let mut activated = false;
+        let sample = super::macos::first_controller(|controller| {
             // SAFETY: read-only profile getter on a live controller.
-            unsafe { controller.motion() }.and_then(|motion| Self::sample_motion(&motion))
-        })
+            unsafe { controller.motion() }.and_then(|motion| {
+                let (sample, did_activate) = Self::sample_motion(&motion);
+                activated |= did_activate;
+                sample
+            })
+        });
+        (sample, activated)
     }
 
     /// One-shot sensor state for the no-data warning: distinguishes
@@ -85,10 +111,15 @@ impl GcMotionSource {
 
 impl MotionSource for GcMotionSource {
     fn poll_motion(&mut self) -> Option<GamepadMotion> {
-        let (sample, gyro) = match Self::sample() {
+        let (sample_opt, activated) = Self::sample();
+        let (sample, gyro) = match sample_opt {
             Some((motion, gyro)) => (Some(motion), gyro),
             None => (None, false),
         };
+        if activated && !self.announced_activation {
+            self.announced_activation = true;
+            log::info!("requested GameController motion sensor activation");
+        }
         if sample.is_some() && !self.announced {
             self.announced = true;
             log::info!(
