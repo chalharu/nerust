@@ -325,13 +325,14 @@ impl HidImuSource {
     }
 }
 
-/// Switch frame to cartridge planar: x right, y toward the bottom
-/// edge. Flat reads center, and the signs reproduce the ADXL frame
-/// (right-edge-down reads -x, far-edge-down reads +y), matching the
-/// Android reference path and the Apple gravity path. Single source
-/// of truth for the poll path and the pose-calibration log below.
+/// Switch frame to cartridge planar: the report's x grows toward
+/// the player's left and y toward the player (verified against held
+/// poses: right-edge-down reads -x, far-edge-down reads +y), so the
+/// cartridge takes (-x, +y) for x right, y toward the bottom edge.
+/// Flat reads center. Single source of truth for the poll path and
+/// the pose-calibration log below.
 fn cartridge_planar(sample: &ProImuSample) -> [f32; 2] {
-    [sample.accel[0], sample.accel[1]]
+    [-sample.accel[0], sample.accel[1]]
 }
 
 impl MotionSource for HidImuSource {

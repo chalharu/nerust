@@ -9,13 +9,15 @@
 //! count, gyro 0.070 deg/s per count, Switch frame `acc=(y, -x, -z)`
 //! and `gyro=(-gy, gx, gz)` on the raw values).
 //!
-//! Axis note: the Switch frame is x right, y forward, z up ("gravity
-//! down" at rest reads -1 on z). The cartridge frame takes planar
-//! specific force as x right and y toward the bottom edge, so the
-//! macOS glue maps planar to `(switch_x, switch_y)`: flat reads
-//! center, and the signs reproduce the ADXL frame (right-edge-down
-//! reads -x, far-edge-down reads +y), matching the Android reference
-//! quantity and real MBC7 hardware.
+//! Axis note: the Switch frame is x toward the player's left, y
+//! toward the player, z up ("gravity down" at rest reads -1 on z).
+//! The cartridge frame takes planar specific force as x right and y
+//! toward the bottom edge, so the macOS glue maps planar to
+//! `(-switch_x, switch_y)`: flat reads center, right-edge-down reads
+//! -x, far-edge-down reads +y, matching the Android reference quantity
+//! and real MBC7 hardware. The "x right" shorthand found in notes
+//! describes the frame seen facing the pad; from the player's grip it
+//! is mirrored, which inverted both axes until held poses settled it.
 /// IMU report ID for the Pro Controller entry.
 pub(crate) const PRO_IMU_REPORT_ID: u8 = 0x30;
 /// Minimum usable report length (ID + counter + timestamp + 3 samples).
