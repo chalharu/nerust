@@ -230,7 +230,20 @@ cargo ndk \
 
 (
     cd "${SCRIPT_DIR}"
-    ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+    # Gradle plugin resolution (plugins.gradle.org) intermittently
+    # fails with transient "not found" errors. The build is idempotent
+    # (incremental cargo/gradle), so retry the invocation instead of
+    # failing the whole emulator run, mirroring package.sh.
+    for attempt in 1 2 3; do
+        if ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest; then
+            break
+        fi
+        if [ "${attempt}" -eq 3 ]; then
+            exit 1
+        fi
+        echo "gradle build attempt ${attempt}/3 failed; retrying in 30s..." >&2
+        sleep 30
+    done
 )
 
 adb uninstall "${TEST_PACKAGE}" >/dev/null 2>&1 || true
