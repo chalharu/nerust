@@ -209,11 +209,11 @@ class SensorController(
     private fun applyRumble() {
         val scaledIntensity =
             rumbleIntensity * rumbleStrengthPercent / 100
-        val vibrator =
+        val (vibrator, source) =
             if (activityResumed && hasInputFocus() && rumbleEnabled && scaledIntensity > 0) {
                 selectVibrator()
             } else {
-                null
+                null to "off"
             }
         if (vibrator == null || !vibrator.hasVibrator()) {
             cancelRumble()
@@ -228,15 +228,20 @@ class SensorController(
         if (activeRumbleVibrator === vibrator && activeRumbleAmplitude == amplitude) return
         cancelRumble()
         if (Log.isLoggable(TAG, Log.DEBUG)) {
-            Log.d(TAG, "rumble engage amplitude=$amplitude target=$rumbleTarget")
+            Log.d(TAG, "rumble engage amplitude=$amplitude target=$rumbleTarget via=$source")
         }
-        vibrator.vibrate(
-            VibrationEffect.createWaveform(
-                longArrayOf(1_000L),
-                intArrayOf(amplitude),
-                0,
-            ),
-        )
+        try {
+            vibrator.vibrate(
+                VibrationEffect.createWaveform(
+                    longArrayOf(1_000L),
+                    intArrayOf(amplitude),
+                    0,
+                ),
+            )
+        } catch (error: Exception) {
+            Log.w(TAG, "rumble vibrate failed via=$source", error)
+            return
+        }
         activeRumbleVibrator = vibrator
         activeRumbleAmplitude = amplitude
     }
@@ -247,11 +252,11 @@ class SensorController(
         activeRumbleAmplitude = 0
     }
 
-    private fun selectVibrator(): Vibrator? =
+    private fun selectVibrator(): Pair<Vibrator?, String> =
         when (rumbleTarget) {
-            "handset" -> handsetVibrator()
-            "controller" -> controllerVibrator()
-            else -> controllerVibrator() ?: handsetVibrator()
+            "handset" -> handsetVibrator() to "handset"
+            "controller" -> controllerVibrator() to "controller"
+            else -> controllerVibrator()?.let { it to "controller" } ?: (handsetVibrator() to "handset")
         }
 
     @Suppress("DEPRECATION")
