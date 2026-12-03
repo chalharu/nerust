@@ -53,6 +53,25 @@ impl GcMotionSource {
         })
     }
 
+    /// One-shot sensor state for the no-data warning: distinguishes
+    /// "activation ineffective" (active=no) from "hardware vends
+    /// nothing" (active=yes yet no accel), so a single log line tells
+    /// which side to fix. Read-only; activation stays in the sample
+    /// path, never in a diagnostic.
+    fn describe() -> Option<String> {
+        super::macos::first_controller(|controller| {
+            unsafe { controller.motion() }.map(|motion| unsafe {
+                format!(
+                    "manual={} active={} accel={} gyro={}",
+                    motion.sensorsRequireManualActivation(),
+                    motion.sensorsActive(),
+                    motion.hasGravityAndUserAcceleration(),
+                    motion.hasRotationRate(),
+                )
+            })
+        })
+    }
+
     fn yesno(value: bool) -> &'static str {
         if value { "yes" } else { "no" }
     }
@@ -73,7 +92,10 @@ impl MotionSource for GcMotionSource {
         }
         if sample.is_none() && !self.warned_absent {
             self.warned_absent = true;
-            log::warn!("no GameController motion available");
+            match Self::describe() {
+                Some(state) => log::warn!("no GameController motion available ({state})"),
+                None => log::warn!("no GameController motion available"),
+            }
         }
         sample
     }
