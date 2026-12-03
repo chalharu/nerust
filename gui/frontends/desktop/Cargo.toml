@@ -34,9 +34,11 @@ sys-locale.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
+objc2-core-foundation.workspace = true
 objc2-core-haptics.workspace = true
 objc2-foundation.workspace = true
 objc2-game-controller.workspace = true
+objc2-io-kit.workspace = true
 
 [dev-dependencies]
 nerust_nes_factory.workspace = true
