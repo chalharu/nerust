@@ -67,6 +67,7 @@ struct HidDevice {
     stream: ProImuStream,
     latest: Option<(ProImuSample, Instant)>,
     logged_first: bool,
+    reports_seen: u64,
 }
 
 struct HidHub {
@@ -171,6 +172,7 @@ unsafe extern "C-unwind" fn matching_callback(
             stream: ProImuStream::default(),
             latest: None,
             logged_first: false,
+            reports_seen: 0,
         });
         log::info!("hid motion: pro controller reports via 0x30 (vid=057e pid=2009)");
     });
@@ -237,12 +239,27 @@ unsafe extern "C-unwind" fn report_callback(
         if let Some(samples) = entry.stream.push(bytes, now_ns) {
             let latest = samples[2];
             entry.latest = Some((latest, Instant::now()));
+            entry.reports_seen += 1;
             if !entry.logged_first {
                 entry.logged_first = true;
                 log::debug!(
                     "hid motion: first report 0x30 accel={:?} gyro={:?}",
                     latest.accel,
                     latest.gyro
+                );
+            }
+            // Orientation calibration aid (roughly 1 Hz at full report
+            // rate): pairs each Switch-frame sample with the cartridge
+            // planar value the game receives, so held poses pin the axis
+            // mapping without guessing observer perspectives.
+            if entry.reports_seen % 64 == 1 {
+                let planar = cartridge_planar(&latest);
+                log::debug!(
+                    "hid motion: pose acc={:?} gyro={:?} cart=[{:.3}, {:.3}]",
+                    latest.accel,
+                    latest.gyro,
+                    planar[0],
+                    planar[1]
                 );
             }
         }
@@ -308,6 +325,15 @@ impl HidImuSource {
     }
 }
 
+/// Switch frame to cartridge planar: x right, y toward the bottom
+/// edge. Flat reads center, and the signs reproduce the ADXL frame
+/// (right-edge-down reads -x, far-edge-down reads +y), matching the
+/// Android reference path and the Apple gravity path. Single source
+/// of truth for the poll path and the pose-calibration log below.
+fn cartridge_planar(sample: &ProImuSample) -> [f32; 2] {
+    [sample.accel[0], sample.accel[1]]
+}
+
 impl MotionSource for HidImuSource {
     fn poll_motion(&mut self) -> Option<GamepadMotion> {
         Self::ensure_started();
@@ -317,16 +343,10 @@ impl MotionSource for HidImuSource {
                 if let Some((sample, at)) = &device.latest
                     && now.duration_since(*at) < SAMPLE_FRESH
                 {
-                    // Planar specific force in the cartridge frame: x
-                    // right, y toward the bottom edge. The Switch frame
-                    // already reads (right, forward, up), so planar is
-                    // (switch_x, switch_y): flat reads center, and the
-                    // signs reproduce the ADXL frame (right-edge-down
-                    // reads -x, far-edge-down reads +y), matching the
-                    // Android reference path and the Apple gravity path.
-                    // Rotation passes through.
+                    // Rotation passes through; the cartridge reads accel.
+                    let planar = cartridge_planar(sample);
                     return Some(motion_sample(
-                        [f64::from(sample.accel[0]), f64::from(sample.accel[1])],
+                        [f64::from(planar[0]), f64::from(planar[1])],
                         Some(sample.gyro.map(f64::from)),
                     ));
                 }
