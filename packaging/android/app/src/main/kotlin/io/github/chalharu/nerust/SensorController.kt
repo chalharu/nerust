@@ -6,6 +6,9 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -91,6 +94,8 @@ class SensorController(
 
     fun onPause() {
         activityResumed = false
+        stretchHandler.removeCallbacks(stretchCancel)
+        stretchPosted = false
         updateMotionRegistration()
         cancelRumble()
     }
@@ -216,6 +221,27 @@ class SensorController(
                 null to "off"
             }
         if (vibrator == null || !vibrator.hasVibrator()) {
+            stretchHandler.removeCallbacks(stretchCancel)
+            stretchPosted = false
+            cancelRumble()
+            return
+        }
+        if (scaledIntensity == 0) {
+            // Stretch sub-perceptual pulses: phone motors need spin-up
+            // time a 30 ms game tick never gives them, so an engaged
+            // rumble holds for at least MIN_ON_MS instead of stopping
+            // the instant the bit clears. Gamepad motors render the raw
+            // edges; this only lengthens what a handset would drop.
+            if (activeRumbleVibrator != null && !stretchPosted &&
+                SystemClock.uptimeMillis() < stretchUntil
+            ) {
+                stretchPosted = true
+                stretchHandler.postDelayed(
+                    stretchCancel,
+                    stretchUntil - SystemClock.uptimeMillis(),
+                )
+                return
+            }
             cancelRumble()
             return
         }
@@ -226,6 +252,8 @@ class SensorController(
                 VibrationEffect.DEFAULT_AMPLITUDE
             }
         if (activeRumbleVibrator === vibrator && activeRumbleAmplitude == amplitude) return
+        stretchHandler.removeCallbacks(stretchCancel)
+        stretchPosted = false
         cancelRumble()
         if (Log.isLoggable(TAG, Log.DEBUG)) {
             Log.d(TAG, "rumble engage amplitude=$amplitude target=$rumbleTarget via=$source")
@@ -244,6 +272,7 @@ class SensorController(
         }
         activeRumbleVibrator = vibrator
         activeRumbleAmplitude = amplitude
+        stretchUntil = SystemClock.uptimeMillis() + MIN_ON_MS
     }
 
     private fun cancelRumble() {
@@ -308,7 +337,18 @@ class SensorController(
     private fun hasInputFocus(): Boolean =
         windowHasFocus || activity.chromeManager.isGamepadInputFocused()
 
+    /** Minimum on-time for one rumble engagement. */
+    private var stretchUntil: Long = 0
+    private var stretchPosted: Boolean = false
+    private val stretchHandler = Handler(Looper.getMainLooper())
+    private val stretchCancel =
+        Runnable {
+            stretchPosted = false
+            applyRumble()
+        }
+
     companion object {
         private const val TAG = "SensorController"
+        private const val MIN_ON_MS = 120L
     }
 }
