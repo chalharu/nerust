@@ -51,6 +51,10 @@ impl RumbleSink for AndroidRumbleSink {
             return;
         }
         self.last = Some(intensity);
+        // One line per edge: proves the core published and the JNI
+        // bridge was invoked, so a silent game with no line here never
+        // produced intensity in the first place.
+        log::info!("android rumble intensity={intensity}");
         set_rumble(&self.app, intensity);
     }
 
