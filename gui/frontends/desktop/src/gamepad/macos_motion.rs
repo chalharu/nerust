@@ -59,17 +59,20 @@ impl GcMotionSource {
     /// One-shot sensor state for the no-data warning: distinguishes
     /// "activation ineffective" (active=no) from "hardware vends
     /// nothing" (active=yes yet no accel), so a single log line tells
-    /// which side to fix. Read-only; activation stays in the sample
-    /// path, never in a diagnostic.
+    /// which side to fix. Attitude rides along: if the platform fuses
+    /// orientation despite missing raw accel, tilt can derive from it.
+    /// Read-only; activation stays in the sample path, never in a
+    /// diagnostic.
     fn describe() -> Option<String> {
         super::macos::first_controller(|controller| {
             unsafe { controller.motion() }.map(|motion| unsafe {
                 format!(
-                    "manual={} active={} accel={} gyro={}",
+                    "manual={} active={} accel={} gyro={} attitude={}",
                     motion.sensorsRequireManualActivation(),
                     motion.sensorsActive(),
                     motion.hasGravityAndUserAcceleration(),
                     motion.hasRotationRate(),
+                    motion.hasAttitude(),
                 )
             })
         })
