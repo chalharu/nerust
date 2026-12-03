@@ -406,6 +406,13 @@ class ChromeManager(private val activity: MainActivity) {
         activity.sendMenuAction(menuEvent(action))
     }
 
+    /** Whether the invisible gamepad-input capture window currently
+     * holds key focus. SensorController gates motion/rumble on this
+     * (or the activity window): while a pad is connected the capture
+     * window owns focus by design, so activity focus alone would
+     * wrongly read as backgrounded. */
+    internal fun isGamepadInputFocused(): Boolean = gamepadInputView?.hasFocus() == true
+
     fun dismissChromePopups() {
         clearDrawerWindowReferences()
         drawerFullScreenPopup?.setOnDismissListener(null)
@@ -439,10 +446,18 @@ class ChromeManager(private val activity: MainActivity) {
     private fun ensureGamepadInputCapture(anchor: View): Boolean {
         if (gamepadInputPopup?.isShowing == true && gamepadInputView != null) {
             gamepadInputView?.requestFocus()
+            activity.sensorController.refreshPeripherals()
             return true
         }
         dismissGamepadInputCapture()
         val view = GamepadInputCaptureView(activity, activity)
+        // Key focus moves between this window, the activity, and the
+        // drawer without touching the activity callback, so every
+        // transfer re-evaluates motion/rumble gating right here.
+        view.onFocusChangeListener =
+            View.OnFocusChangeListener { _, _ ->
+                activity.sensorController.refreshPeripherals()
+            }
         val popup =
             PopupWindow(
                 view,
@@ -467,6 +482,7 @@ class ChromeManager(private val activity: MainActivity) {
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         view.requestFocus()
         Log.i(TAG, "gamepad input capture shown")
+        activity.sensorController.refreshPeripherals()
         return true
     }
 
@@ -476,6 +492,7 @@ class ChromeManager(private val activity: MainActivity) {
         gamepadInputPopup = null
         gamepadInputView = null
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        activity.sensorController.refreshPeripherals()
     }
 
     fun scheduleChromeAttach() {

@@ -342,10 +342,11 @@ fn validator(state: &super::EditorState) -> super::ValidationState {
     super::ValidationState { issues }
 }
 
-/// Global pad-shortcut conflicts: one button driving two or more actions.
-/// Labels come from the shortcut descriptors, so the message names the
-/// rows the user must disambiguate. Same blocking semantics as keyboard
-/// key conflicts. Eight actions: a linear scan beats a map here.
+/// Per-pad pad-shortcut conflicts: one button driving two or more
+/// actions on the same pad. Labels come from the shortcut descriptors,
+/// so the message names the rows the user must disambiguate. Same
+/// blocking semantics as keyboard key conflicts. Eight actions: a linear
+/// scan beats a map here.
 fn validate_pad_shortcuts(state: &super::EditorState, issues: &mut Vec<super::ValidationIssue>) {
     let descriptors = nerust_settings_core::bindings::descriptors::shortcut_descriptors();
     let label = |action: ShortcutAction| {
@@ -355,13 +356,14 @@ fn validate_pad_shortcuts(state: &super::EditorState, issues: &mut Vec<super::Va
             .map(|desc| desc.label)
             .unwrap_or("?")
     };
-    for (button, actions) in nerust_settings_core::model::input::pad_shortcut_conflicts(
+    for ((pad, button), actions) in nerust_settings_core::model::input::pad_shortcut_conflicts(
         &state.draft.shared.input.shortcuts.keyboard,
     ) {
         let names: Vec<&str> = actions.iter().map(|action| label(*action)).collect();
         issues.push(super::ValidationIssue {
             scope: super::ValidationScope::Controllers,
             kind: super::ValidationIssueKind::PadConflict {
+                pad: pad.clone(),
                 button,
                 labels: names.iter().map(ToString::to_string).collect(),
             },
@@ -378,7 +380,7 @@ fn validate_pad_game_bindings(
     issues: &mut Vec<super::ValidationIssue>,
 ) {
     for (system, settings) in state.draft.shared.input.systems.iter() {
-        for entries in settings.pad_bindings.iter() {
+        for (pad, entries) in settings.pad_bindings.iter() {
             for (button, controls) in
                 nerust_settings_core::model::input::pad_game_binding_conflicts(entries)
             {
@@ -389,6 +391,7 @@ fn validate_pad_game_bindings(
                 issues.push(super::ValidationIssue {
                     scope: super::ValidationScope::Controllers,
                     kind: super::ValidationIssueKind::PadConflict {
+                        pad: pad.clone(),
                         button,
                         labels: vec![format!("{}: {}", system, names.join(", "))],
                     },
@@ -522,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn validator_flags_shared_pad_shortcuts() {
+    fn validator_flags_shared_pad_shortcuts_per_pad() {
         use nerust_input_traits::StandardButton;
         use nerust_settings_core::model::input::ShortcutAction;
 
@@ -531,16 +534,19 @@ mod tests {
         let vm = test_vm_with_default_shortcuts();
         vm.editor
             .transact(|state| {
-                state
-                    .draft_mut()
-                    .shared
-                    .input
-                    .shortcuts
-                    .keyboard
-                    .iter_mut()
-                    .find(|binding| binding.action == ShortcutAction::Reset)
-                    .expect("reset row")
-                    .pad = Some(StandardButton::Guide);
+                for action in [ShortcutAction::TogglePause, ShortcutAction::Reset] {
+                    state
+                        .draft_mut()
+                        .shared
+                        .input
+                        .shortcuts
+                        .keyboard
+                        .iter_mut()
+                        .find(|binding| binding.action == action)
+                        .expect("shortcut row")
+                        .pads
+                        .insert("pad-a".to_string(), StandardButton::Guide);
+                }
                 Ok(())
             })
             .unwrap();
@@ -548,10 +554,10 @@ mod tests {
         assert!(
             err.issues.iter().any(|issue| matches!(
                 &issue.kind,
-                crate::settings::ValidationIssueKind::PadConflict { button, .. }
-                if *button == nerust_input_traits::StandardButton::Guide
+                crate::settings::ValidationIssueKind::PadConflict { pad, button, .. }
+                if pad == "pad-a" && *button == nerust_input_traits::StandardButton::Guide
             )),
-            "shared Guide binding must block with a pad conflict, got {:?}",
+            "per-pad Guide binding must block with a pad conflict, got {:?}",
             err.issues
         );
     }

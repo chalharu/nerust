@@ -2,14 +2,17 @@ use super::{Editor, choice};
 #[cfg(test)]
 use nerust_gui_viewmodel::settings::dto::choice_position;
 use nerust_gui_viewmodel::settings::{
-    InputSettingsViewModel, SystemSettingsViewModel, ViewModelError,
-    dto::{BindingSectionView, BindingValueView, ChoiceView, GamepadTabView, GeneralView},
+    GamepadViewModel, InputSettingsViewModel, ShortcutsViewModel, SystemSettingsViewModel,
+    ViewModelError,
+    dto::{
+        BindingSectionView, BindingValueView, ChoiceView, GamepadTabView, GeneralView, PadPortView,
+    },
 };
+use nerust_input_traits::PadLayout;
 use nerust_settings_core::{
     editor::CaptureTarget,
     i18n::{I18n, UiText},
-    labels::pad_label,
-    model::input::DEFAULT_DEADZONE_PERCENT,
+    model::input::{DEADZONE_MAX_PERCENT, DEFAULT_DEADZONE_PERCENT},
 };
 use panechord::{Binding, Choice, Command, Keyed, Store};
 use std::{cell::RefCell, rc::Rc};
@@ -68,6 +71,9 @@ impl BindingRowCommands for Store<BindingRow> {
 #[derive(Clone)]
 pub(super) struct BindingPage {
     pub label: Binding<String>,
+    /// Subtitle visibility: blank section labels (shortcuts pages under
+    /// their own tab) collapse instead of leaving an empty header row.
+    pub show_label: Binding<bool>,
     pub rows: Binding<Vec<Keyed<BindingRow>>>,
 }
 
@@ -77,26 +83,24 @@ pub(super) struct CheckRow {
     pub checked: Binding<bool>,
 }
 
-/// One per-system controllers page: controller-type slots and keyboard
-/// mapping tables. The built-in keyboard always drives every port
-/// (routing enforced at rebuild), so this page owns no toggle and no
-/// port state; the static note says so. Gamepad-to-player assignment
-/// lives on the Gamepads page, one radio per pad. The machine's own
-/// settings fields (video filters, mapper variants) live on the
-/// Advanced tab's system pages, never here.
+/// One per-machine controllers page plus the trailing Shortcuts page.
+/// Shortcuts ride along as the last tab with their own reset; machine
+/// pages own slots, the keyboard note, and no reset.
 #[derive(Clone)]
 pub(super) struct ControllerPage {
     pub label: String,
     pub slots: Vec<Keyed<ChoiceRow>>,
     pub keyboard_note: Binding<String>,
+    /// The shortcuts page carries no note; its empty label collapses.
+    /// (Empty Repeats need no flag: they render nothing, like the
+    /// machine pages' empty resets list.)
+    pub show_note: Binding<bool>,
     pub key_sections: Binding<Vec<Keyed<BindingPage>>>,
+    pub resets: Vec<Keyed<ResetRow>>,
 }
 
 /// One per-system settings page for the Advanced tab: the machine's
-/// own settings fields. A plain Repeat matches every other section's
-/// natural row heights (a fixed viewport would widen these rows);
-/// key tables live on the Controllers pages and resets are gone
-/// dialog-wide, so fields are all this page carries.
+/// own settings fields.
 #[derive(Clone)]
 pub(super) struct SystemPage {
     pub label: String,
@@ -134,13 +138,32 @@ pub(super) struct GeneralTab {
     pub resets: Vec<Keyed<ResetRow>>,
 }
 
+/// One per-system pad mapping page inside a pad block: the system
+/// tab title plus that machine's mapping sections.
+#[derive(Clone)]
+pub(super) struct GamepadSystemPage {
+    pub label: String,
+    pub sections: Binding<Vec<Keyed<BindingPage>>>,
+}
+
 #[derive(Clone)]
 pub(super) struct GamepadBlock {
     pub label: Binding<String>,
+    /// Outer tab title, snapshotted from the heading derivation at block
+    /// build. Tab titles are framework-static strings; blocks rebuild on
+    /// hotplug and language change, so the snapshot never goes stale.
+    pub tab_label: String,
     pub assignment: Option<Keyed<ChoiceRow>>,
-    pub deadzone: Option<Keyed<ChoiceRow>>,
+    /// Deadzone slider value (percent) plus its localized caption.
+    pub deadzone: Binding<f64>,
+    pub deadzone_label: Binding<String>,
+    /// Per-device enable rows: left stick, right stick, D-pad.
+    pub stick_left: Option<Keyed<ChoiceRow>>,
+    pub stick_right: Option<Keyed<ChoiceRow>>,
     pub dpad: Option<Keyed<ChoiceRow>>,
-    pub sections: Binding<Vec<Keyed<BindingPage>>>,
+    /// Per-system mapping tabs (NES/GBC/GBA...).
+    pub system_selection: Binding<String>,
+    pub system_pages: Binding<Vec<Keyed<GamepadSystemPage>>>,
 }
 
 #[cfg(test)]
@@ -188,20 +211,24 @@ fn binding_page(
         label: section
             .clone()
             .map(|section| section.map(|section| section.label).unwrap_or_default()),
+        show_label: section
+            .clone()
+            .map(|section| section.is_some_and(|section| !section.label.is_empty())),
         rows: section.map(move |section| {
             let mut cache = cache.borrow_mut();
             let rows = section.map(|section| section.rows).unwrap_or_default();
             let mut keys = std::collections::BTreeSet::new();
+            // Row order is projection-stable, so label/value resolve by
+            // index instead of re-scanning the section per row.
             let result = rows
                 .iter()
-                .map(|row| {
+                .enumerate()
+                .map(|(index, row)| {
                     let key = target_key(&row.target);
                     keys.insert(key.clone());
                     cache
                         .entry(key.clone())
                         .or_insert_with(|| {
-                            let label_target = row.target.clone();
-                            let value_target = row.target.clone();
                             Keyed::new(
                                 key,
                                 Store::new(
@@ -211,24 +238,23 @@ fn binding_page(
                                                 .and_then(|section| {
                                                     section
                                                         .rows
-                                                        .into_iter()
-                                                        .find(|row| row.target == label_target)
+                                                        .get(index)
+                                                        .map(|row| row.label.clone())
                                                 })
-                                                .map(|row| row.label)
                                                 .unwrap_or_default()
                                         }),
                                         value: source.clone().map(move |section| {
                                             section
                                                 .and_then(|section| {
-                                                    section
-                                                        .rows
-                                                        .into_iter()
-                                                        .find(|row| row.target == value_target)
-                                                })
-                                                .map(|row| match row.value {
-                                                    BindingValueView::Unbound(value)
-                                                    | BindingValueView::Bound(value)
-                                                    | BindingValueView::Capturing(value) => value,
+                                                    section.rows.get(index).map(|row| match &row
+                                                        .value
+                                                    {
+                                                        BindingValueView::Unbound(value)
+                                                        | BindingValueView::Bound(value)
+                                                        | BindingValueView::Capturing(value) => {
+                                                            value.clone()
+                                                        }
+                                                    })
                                                 })
                                                 .unwrap_or_default()
                                         }),
@@ -250,37 +276,18 @@ fn binding_page(
     }
 }
 
-fn hex_bytes(text: &str) -> String {
-    text.bytes().map(|byte| format!("{byte:02x}")).collect()
-}
-
 fn target_key(target: &CaptureTarget) -> String {
-    if let Some(action) = target.action() {
-        return hex_bytes(&format!("shortcut_{action:?}"));
-    }
-    // Bindings and per-pad overrides share the length-prefixed identity;
-    // overrides prefix the pad. Shortcuts return above.
-    let system = target
-        .system_id()
-        .map(|system| system.to_string())
-        .unwrap_or_default();
-    let attachment = target.attachment().unwrap_or_default();
-    let control = target.control().unwrap_or_default();
-    let identity = match target.pad() {
-        Some(pad) => format!(
-            "pad{pad}_{}:{system}{}:{attachment}{}:{control}",
-            system.len(),
-            attachment.len(),
-            control.len()
-        ),
-        None => format!(
-            "{}:{system}{}:{attachment}{}:{control}",
-            system.len(),
-            attachment.len(),
-            control.len()
-        ),
-    };
-    hex_bytes(&identity)
+    // Debug-tuple identity: unambiguous without length prefixes or hex,
+    // since Debug quoting escapes every separator. Keys never leave the
+    // process; readability beats compactness.
+    format!(
+        "{:?}|{:?}|{:?}|{:?}|{:?}",
+        target.pad(),
+        target.action(),
+        target.system_id().map(|system| system.to_string()),
+        target.attachment(),
+        target.control(),
+    )
 }
 
 fn section_key(section: &BindingSectionView, index: usize) -> String {
@@ -294,20 +301,12 @@ fn section_key(section: &BindingSectionView, index: usize) -> String {
         return format!("padbindings_{index}");
     }
     // Section identity folds system + attachment (not control): rows of
-    // one attachment share the page. Same shape as `target_key` with an
-    // empty control, so same-length attachments (player1/player2) keep
-    // distinct keys and the backend never rejects the update.
-    let system = target
-        .system_id()
-        .map(|system| system.to_string())
-        .unwrap_or_default();
-    let attachment = target.attachment().unwrap_or_default();
-    let identity = format!(
-        "{}:{system}{}:{attachment}0:",
-        system.len(),
-        attachment.len(),
-    );
-    hex_bytes(&identity)
+    // one attachment share the page.
+    format!(
+        "{:?}|{:?}",
+        target.system_id().map(|system| system.to_string()),
+        target.attachment(),
+    )
 }
 
 fn binding_sections(
@@ -360,19 +359,23 @@ fn binding_sections(
     })
 }
 
-/// One per-system controllers page: slots and keyboard tables
-/// together so each machine's inputs live in exactly one place. Narrow
-/// subscriptions (one input view per page) keep unrelated edits —
-/// volume sliders, notifications — from re-cloning every key table.
+/// Machine controller pages plus the trailing Shortcuts page: slots
+/// and keyboard tables together so each machine's inputs live in
+/// exactly one place, with the keyboard-driven global actions as the
+/// last tab. Narrow subscriptions (one input view per page) keep
+/// unrelated edits — volume sliders, notifications — from re-cloning
+/// every key table.
 pub(super) fn controllers_pages(
     editor: &Rc<Editor>,
     capture: &Capture,
     clear: &Capture,
+    reset: &Reset,
 ) -> Vec<Keyed<ControllerPage>> {
     let vm = &editor.vm;
     let executor = editor.executor.clone();
     let note = editor.binding(vm.general.view.clone(), keyboard_note_text, None);
-    vm.inputs()
+    let mut pages: Vec<Keyed<ControllerPage>> = vm
+        .inputs()
         .iter()
         .map(|input| {
             let value = input.view.get();
@@ -386,13 +389,40 @@ pub(super) fn controllers_pages(
                         label: value.label.clone(),
                         slots,
                         keyboard_note: note.clone(),
+                        show_note: note.clone().map(|text| !text.is_empty()),
                         key_sections,
+                        resets: Vec::new(),
                     },
                     executor.clone(),
                 ),
             )
         })
-        .collect()
+        .collect();
+    let shortcuts_reset = Keyed::new(
+        "shortcuts-reset".to_string(),
+        Store::new(
+            ResetRow {
+                label: editor.tr(UiText::ResetScreen),
+                reset: reset(super::ResetScope::Shortcuts),
+            },
+            executor.clone(),
+        ),
+    );
+    pages.push(Keyed::new(
+        "shortcuts".to_string(),
+        Store::new(
+            ControllerPage {
+                label: editor.tr(UiText::Shortcuts).get(),
+                slots: Vec::new(),
+                keyboard_note: Binding::constant(String::new()),
+                show_note: Binding::constant(false),
+                key_sections: shortcuts_page(editor, capture, clear),
+                resets: vec![shortcuts_reset],
+            },
+            executor,
+        ),
+    ));
+    pages
 }
 
 /// One per-system settings page for the Advanced tab: the machine's
@@ -590,51 +620,104 @@ fn slot_rows_for_system(
 
 /// Pad blocks for the Gamepads page: one block per enumerated pad.
 /// Assignment is one radio per pad here (the Controllers pages own no
-/// port state); deadzone, D-pad source, and per-system mappings edit
-/// in place. Narrow subscriptions (general view for labels, gamepad
-/// view plus one input view per system for mappings) keep unrelated
-/// edits from re-cloning every pad table.
+/// port state); deadzone, per-device switches, and per-system mappings edit
+/// in place. The outer list rebuilds when the session pad list changes
+/// (hotplug while open); per-pad inner bindings follow the view model
+/// live, and each pad's inner tab selection is Editor-owned so switching
+/// console tabs keeps working across rebuilds.
 pub(super) fn gamepads_blocks(
     editor: &Rc<Editor>,
     capture: &Capture,
     clear: &Capture,
-    pad_count: usize,
-) -> Vec<Keyed<GamepadBlock>> {
-    let vm = &editor.vm;
-    let executor = editor.executor.clone();
-    (0..pad_count)
-        .map(|pad| {
-            let label = editor.binding(
-                vm.general.view.clone(),
-                move |general| pad_label(I18n::new(crate::display_language(general.language)), pad),
-                None,
-            );
-            let assignment = pad_assignment_radio(editor, pad);
-            let deadzone = pad_deadzone_row(editor, pad);
-            let dpad = pad_dpad_row(editor, pad);
-            let sections = pad_mapping_sections(editor, pad, capture, clear);
-            Keyed::new(
-                format!("pad-{pad}"),
-                Store::new(
-                    GamepadBlock {
-                        label,
-                        assignment: Some(assignment),
-                        deadzone: Some(deadzone),
-                        dpad: Some(dpad),
-                        sections,
+) -> Binding<Vec<Keyed<GamepadBlock>>> {
+    let editor = editor.clone();
+    let capture = capture.clone();
+    let clear = clear.clone();
+    // Blocks rebuild on hotplug and language change: tab titles are
+    // framework-static strings, so the language leg keeps the frozen
+    // snapshots (machine and shortcuts tab titles) fresh.
+    let root = editor.pads.bind(Clone::clone, None).zip(&editor.language());
+    root.map(move |(entries, _)| {
+        entries
+            .into_iter()
+            .map(|entry| {
+                let editor = editor.clone();
+                let capture = capture.clone();
+                let clear = clear.clone();
+                // Device descriptor, never a position: disconnects compact
+                // the list, but settings rows, mapping targets, and
+                // selection stores all key on the device.
+                let device = entry.device.clone();
+                let name_binding = editor.pads.bind(
+                    move |pads| {
+                        pads.iter()
+                            .find(|entry| entry.device == device)
+                            .map(|entry| entry.name.clone())
+                            .unwrap_or_default()
                     },
-                    executor.clone(),
-                ),
-            )
-        })
-        .collect()
+                    None,
+                );
+                let label = name_binding.clone();
+                let tab_label = label.get();
+                let assignment = pad_assignment_radio(&editor, &entry.device);
+                let (deadzone, deadzone_label) = pad_deadzone_slider(&editor, &entry.device);
+                let stick_left = pad_device_row(
+                    &editor,
+                    &entry.device,
+                    "stick-left",
+                    UiText::LeftStick,
+                    |row| row.left_stick_enabled,
+                    GamepadViewModel::set_left_stick_enabled,
+                );
+                let stick_right = pad_device_row(
+                    &editor,
+                    &entry.device,
+                    "stick-right",
+                    UiText::RightStick,
+                    |row| row.right_stick_enabled,
+                    GamepadViewModel::set_right_stick_enabled,
+                );
+                let dpad = pad_device_row(
+                    &editor,
+                    &entry.device,
+                    "dpad",
+                    UiText::DpadSource,
+                    |row| row.dpad_enabled,
+                    GamepadViewModel::set_dpad_enabled,
+                );
+                let layout = entry.layout;
+                let system_pages =
+                    pad_mapping_pages(&editor, &entry.device, &capture, &clear, layout);
+                let system_selection = editor
+                    .pad_system_selection(&entry.device)
+                    .bind(Clone::clone, Some(|page: &mut String, value| *page = value));
+                Keyed::new(
+                    format!("pad-{}", entry.device),
+                    Store::new(
+                        GamepadBlock {
+                            label,
+                            tab_label,
+                            assignment: Some(assignment),
+                            deadzone,
+                            deadzone_label,
+                            stick_left: Some(stick_left),
+                            stick_right: Some(stick_right),
+                            dpad: Some(dpad),
+                            system_selection,
+                            system_pages,
+                        },
+                        editor.executor.clone(),
+                    ),
+                )
+            })
+            .collect()
+    })
 }
 
-/// Player assignment radio for one enumerated pad: Not assigned plus
-/// Player 1/2. Writes through the settings table with rival clearing
-/// (assigning here parks rivals on the other port, mirroring the old
-/// player-page radio).
-fn pad_assignment_radio(editor: &Rc<Editor>, pad: usize) -> Keyed<ChoiceRow> {
+/// Player assignment radio for one device: Not assigned plus
+/// Player 1/2, with rival clearing. The setter lives on the source
+/// binding: convert-only writes would leave a silently read-only row.
+fn pad_assignment_radio(editor: &Rc<Editor>, device: &str) -> Keyed<ChoiceRow> {
     let vm = &editor.vm;
     let items: Binding<Vec<ChoiceView<Option<usize>>>> = editor.binding(
         vm.general.view.clone(),
@@ -657,12 +740,24 @@ fn pad_assignment_radio(editor: &Rc<Editor>, pad: usize) -> Keyed<ChoiceRow> {
         },
         None,
     );
+    let gamepads_write = vm.gamepads.clone();
+    let device = device.to_string();
+    let setter_device = device.clone();
+    let key_device = device.clone();
     let selected: Binding<Option<usize>> = editor.binding(
         vm.gamepads.view.clone(),
-        move |gamepads| gamepads.pads.get(pad).and_then(|row| row.port),
-        None,
+        move |gamepads| {
+            gamepads
+                .pads
+                .iter()
+                .find(|row| row.device == device)
+                .and_then(|row| row.port)
+        },
+        Some(
+            Rc::new(move |port: Option<usize>| gamepads_write.set_pad_port(&setter_device, port))
+                as Rc<dyn Fn(Option<usize>) -> Result<(), ViewModelError>>,
+        ),
     );
-    let gamepads_write = vm.gamepads.clone();
     let selected_string: Binding<String> = selected.convert(
         move |value| {
             value
@@ -671,15 +766,9 @@ fn pad_assignment_radio(editor: &Rc<Editor>, pad: usize) -> Keyed<ChoiceRow> {
         },
         move |id: String| -> Result<Option<usize>, String> {
             if id == "none" {
-                gamepads_write
-                    .set_pad_port(pad, None)
-                    .map(|_| None)
-                    .map_err(|error| error.to_string())
+                Ok(None)
             } else if let Ok(port) = id.parse::<usize>() {
-                gamepads_write
-                    .set_pad_port(pad, Some(port))
-                    .map(|_| Some(port))
-                    .map_err(|error| error.to_string())
+                Ok(Some(port))
             } else {
                 // Ids come from our own items list; unreachable.
                 Ok(None)
@@ -702,7 +791,7 @@ fn pad_assignment_radio(editor: &Rc<Editor>, pad: usize) -> Keyed<ChoiceRow> {
         selected: selected_string,
     };
     Keyed::new(
-        format!("pad-{pad}-assignment"),
+        format!("pad-{key_device}-assignment"),
         Store::new(
             ChoiceRow {
                 label: editor.tr(UiText::Player),
@@ -715,45 +804,49 @@ fn pad_assignment_radio(editor: &Rc<Editor>, pad: usize) -> Keyed<ChoiceRow> {
     )
 }
 
-/// Deadzone choice row for one enumerated pad. The choices ride the
-/// tab-level list; the value falls back to the default past the end of
-/// the persisted table (writes grow the table on demand).
-fn pad_deadzone_row(editor: &Rc<Editor>, pad: usize) -> Keyed<ChoiceRow> {
+/// Deadzone slider for one enumerated pad: 1% steps across 0..=90.
+fn pad_deadzone_slider(editor: &Rc<Editor>, device: &str) -> (Binding<f64>, Binding<String>) {
     let vm = &editor.vm;
-    let deadzone_choices = vm.gamepads.view.get().deadzone_choices.clone();
-    let zone_items = Binding::constant(deadzone_choices);
     let zones = vm.gamepads.clone();
-    let zone_selected = editor.binding(
+    let device = device.to_string();
+    let setter_device = device.clone();
+    let percent: Binding<u8> = editor.binding(
         vm.gamepads.view.clone(),
         move |value: &GamepadTabView| {
             value
                 .pads
                 .iter()
-                .find(|row| row.index == pad)
+                .find(|row| row.device == device)
                 .map(|row| row.deadzone)
                 .unwrap_or(DEFAULT_DEADZONE_PERCENT)
         },
-        Some(Rc::new(move |percent: u8| zones.set_deadzone(pad, percent))
-            as Rc<dyn Fn(u8) -> Result<(), ViewModelError>>),
-    );
-    let selection = choice(zone_items, zone_selected);
-    Keyed::new(
-        format!("pad-{pad}-deadzone"),
-        Store::new(
-            ChoiceRow {
-                label: editor.tr(UiText::Deadzone),
-                choices: selection.items,
-                selected: selection.selected,
-                enabled: Binding::constant(true),
-            },
-            editor.executor.clone(),
+        Some(
+            Rc::new(move |percent: u8| zones.set_deadzone(&setter_device, percent))
+                as Rc<dyn Fn(u8) -> Result<(), ViewModelError>>,
         ),
-    )
+    );
+    let value = percent.convert(f64::from, |value| {
+        super::checked_integer(value, 0.0, DEADZONE_MAX_PERCENT as f64).map(|value| value as u8)
+    });
+    let label = editor.language().zip(&value).map(|(lang, value)| {
+        format!(
+            "{}: {value:.0}%",
+            I18n::new(crate::display_language(lang)).text(UiText::Deadzone)
+        )
+    });
+    (value, label)
 }
 
-/// D-pad source toggle as an On/Off choice row (the Desktop dialog has
-/// no switch widget; choice rows already carry change tracking).
-fn pad_dpad_row(editor: &Rc<Editor>, pad: usize) -> Keyed<ChoiceRow> {
+/// Per-device enable toggle as an On/Off choice row (the dialog has
+/// no switch widget). One row each for left stick, right stick, D-pad.
+fn pad_device_row(
+    editor: &Rc<Editor>,
+    device: &str,
+    key: &str,
+    label: UiText,
+    read: impl Fn(&PadPortView) -> bool + 'static,
+    write: impl Fn(&GamepadViewModel, &str, bool) -> Result<(), ViewModelError> + 'static,
+) -> Keyed<ChoiceRow> {
     let vm = &editor.vm;
     let items: Binding<Vec<ChoiceView<bool>>> = editor.binding(
         vm.general.view.clone(),
@@ -773,27 +866,30 @@ fn pad_dpad_row(editor: &Rc<Editor>, pad: usize) -> Keyed<ChoiceRow> {
         None,
     );
     let pads = vm.gamepads.clone();
+    let device = device.to_string();
+    let writer_device = device.clone();
+    let key_device = device.clone();
     let selected = editor.binding(
         vm.gamepads.view.clone(),
         move |value: &GamepadTabView| {
             value
                 .pads
                 .iter()
-                .find(|row| row.index == pad)
-                .map(|row| row.dpad_enabled)
+                .find(|row| row.device == device)
+                .map(&read)
                 .unwrap_or(true)
         },
         Some(
-            Rc::new(move |enabled: bool| pads.set_dpad_enabled(pad, enabled))
+            Rc::new(move |enabled: bool| write(&pads, &writer_device, enabled))
                 as Rc<dyn Fn(bool) -> Result<(), ViewModelError>>,
         ),
     );
     let selection = choice(items, selected);
     Keyed::new(
-        format!("pad-{pad}-dpad"),
+        format!("pad-{key_device}-{key}"),
         Store::new(
             ChoiceRow {
-                label: editor.tr(UiText::DpadSource),
+                label: editor.tr(label),
                 choices: selection.items,
                 selected: selection.selected,
                 enabled: Binding::constant(true),
@@ -803,40 +899,142 @@ fn pad_dpad_row(editor: &Rc<Editor>, pad: usize) -> Keyed<ChoiceRow> {
     )
 }
 
-/// Per-system pad mapping sections for one pad, resolved through the
-/// viewmodel in a single pass each. Refreshes only when the port table
-/// or one of the machine key tables changes; unrelated edits (volume
-/// sliders, notifications) stay silent.
-fn pad_mapping_sections(
+/// Per-system pad mapping pages for one device. Assigned pads get one
+/// live page per machine; unassigned pads get one hint tab naming the
+/// missing assignment step. `layout` names the pad's caps.
+fn pad_mapping_pages(
     editor: &Rc<Editor>,
-    pad: usize,
+    device: &str,
     capture: &Capture,
     clear: &Capture,
-) -> Binding<Vec<Keyed<BindingPage>>> {
+    layout: PadLayout,
+) -> Binding<Vec<Keyed<GamepadSystemPage>>> {
     let vm = &editor.vm;
     let inputs: Vec<_> = vm.inputs().to_vec();
-    // One unit subscription per watched view: the fold below fires when
-    // any of them changes, and the final map reads the live state.
-    let mut any = editor.binding(vm.gamepads.view.clone(), |_| (), None);
+    // Shared refresh root: legs project real values (never unit), so
+    // `distinct` lets genuine pad/port edits through while unrelated
+    // edits stay silent. Pad writes change pad tables (not keyboard
+    // sections), hence the pad_bindings leg.
+    let mut any = editor
+        .binding(vm.gamepads.view.clone(), |view| view.pads.clone(), None)
+        .map(|_| ());
     for input in &inputs {
-        let one = editor.binding(input.view.clone(), |_| (), None);
+        let one = editor
+            .binding(input.view.clone(), |view| view.pad_fingerprint, None)
+            .map(|_| ());
         any = any.zip(&one).map(|_| ());
     }
     let vm = vm.clone();
-    let sections = any.map(move |_| {
-        let slot = vm
-            .gamepads
-            .view
-            .get()
-            .pads
-            .get(pad)
-            .and_then(|row| row.port);
-        inputs
-            .iter()
-            .filter_map(|input| input.pad_sections(pad, slot))
-            .collect::<Vec<_>>()
+    let device = device.to_string();
+    let machine_pages: Vec<Keyed<GamepadSystemPage>> = inputs
+        .into_iter()
+        .enumerate()
+        .map(|(index, input)| {
+            let label = input.display_name().to_string();
+            let vm = vm.clone();
+            let device = device.clone();
+            let key_device = device.clone();
+            let section = any.clone().map(move |_| {
+                let slot = vm
+                    .gamepads
+                    .view
+                    .get()
+                    .pads
+                    .iter()
+                    .find(|row| row.device == device)
+                    .and_then(|row| row.port);
+                input
+                    .pad_sections(&device, slot, layout)
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            });
+            let sections = binding_sections(section, editor, capture, clear);
+            Keyed::new(
+                format!("pad-{key_device}-system-{index}"),
+                Store::new(
+                    GamepadSystemPage { label, sections },
+                    editor.executor.clone(),
+                ),
+            )
+        })
+        .collect();
+    // Trailing Shortcuts sub-tab, mirroring the Controllers page: the
+    // same global actions, each showing and capturing this pad's own
+    // button. Bindings are per-pad, so every pad tab offers its own
+    // column of the same rows. The section subscribes to the pad
+    // shortcuts projection (pad columns, capture arm, language), never
+    // the global revision: unrelated edits stay silent.
+    let shortcuts_label = I18n::new(crate::display_language(
+        editor.vm.general.view.get().language,
+    ))
+    .text(UiText::Shortcuts);
+    let shortcuts_vm = editor.vm.shortcuts.clone();
+    let device = device.to_string();
+    let shortcut_key_device = device.clone();
+    let hint_device = device.clone();
+    let slot_device = device.clone();
+    let shortcuts_section = editor.binding(
+        shortcuts_vm.pad_state.clone(),
+        move |state| {
+            vec![BindingSectionView {
+                label: String::new(),
+                rows: ShortcutsViewModel::pad_section_rows(state, &device, layout),
+            }]
+        },
+        None,
+    );
+    let shortcuts_page = Keyed::new(
+        format!("pad-{shortcut_key_device}-shortcuts"),
+        Store::new(
+            GamepadSystemPage {
+                label: shortcuts_label,
+                sections: binding_sections(shortcuts_section, editor, capture, clear),
+            },
+            editor.executor.clone(),
+        ),
+    );
+    // Unassigned pads show one hint tab instead of a blank tab per
+    // machine: the hint names the missing step, and the assignment radio
+    // above the tabs performs it. The shortcuts tab stays either way.
+    let hint_section: Binding<Option<BindingSectionView>> = editor.language().map(|lang| {
+        Some(BindingSectionView {
+            label: I18n::new(crate::display_language(lang)).text(UiText::DescPadUnassigned),
+            rows: Vec::new(),
+        })
     });
-    binding_sections(sections, editor, capture, clear)
+    let hint_page = Keyed::new(
+        format!("pad-{hint_device}-unassigned"),
+        Store::new(
+            GamepadSystemPage {
+                label: editor.tr(UiText::NotAssigned).get(),
+                sections: binding_sections(
+                    hint_section.map(|section| section.into_iter().collect::<Vec<_>>()),
+                    editor,
+                    capture,
+                    clear,
+                ),
+            },
+            editor.executor.clone(),
+        ),
+    );
+    let slot_root = editor.binding(
+        editor.vm.gamepads.view.clone(),
+        move |view| {
+            view.pads
+                .iter()
+                .find(|row| row.device == slot_device)
+                .and_then(|row| row.port)
+        },
+        None,
+    );
+    slot_root.map(move |slot| {
+        let mut pages = match slot {
+            None => vec![hint_page.clone()],
+            Some(_) => machine_pages.clone(),
+        };
+        pages.push(shortcuts_page.clone());
+        pages
+    })
 }
 
 /// Keyboard-only binding sections for one machine tab: the view's own
@@ -859,7 +1057,10 @@ fn keyboard_sections(
 /// needed. The page store is built once — per-notify `Store::new` churn
 /// is gone — while the inner section binding keeps rows live.
 /// A one-item Repeat (not ContentControl) keeps the established
-/// item-template path; the reset button rides a sibling Repeat.
+/// item-template path.
+/// The section always renders under a Shortcuts tab (controllers or one
+/// pad's sub-tabs), so its subtitle is blanked: repeating the tab title
+/// would double-annotate every row block.
 pub(super) fn shortcuts_page(
     editor: &Rc<Editor>,
     capture: &Capture,
@@ -867,7 +1068,15 @@ pub(super) fn shortcuts_page(
 ) -> Binding<Vec<Keyed<BindingPage>>> {
     let vm = &editor.vm;
     let executor = editor.executor.clone();
-    let section = editor.binding(vm.shortcuts.view.clone(), |view| Some(view.clone()), None);
+    let section = editor.binding(
+        vm.shortcuts.view.clone(),
+        |view| {
+            let mut view = view.clone();
+            view.label = String::new();
+            Some(view)
+        },
+        None,
+    );
     let page = Keyed::new(
         "global".to_string(),
         Store::new(
@@ -939,10 +1148,75 @@ mod tests {
         })
     }
 
-    const TEST_PAD_COUNT: usize = 2;
+    /// Enabled no-op reset factory for layout-only tests.
+    fn noop_reset(executor: &Rc<dyn panechord::Executor>) -> Reset {
+        let flag = Store::new(String::new(), executor.clone());
+        Rc::new(move |_: crate::settings::ResetScope| {
+            flag.command(
+                |_: &String| true,
+                |_: &Store<String>, ()| {},
+                Binding::constant(()),
+            )
+        })
+    }
+
+    const TEST_PAD_NAMES: [&str; 2] = ["Alpha Pad", "Beta Pad"];
+
+    /// Simulate enumeration: the headless adapter exposes no pads, so
+    /// tests push the session list the live dialog snapshots at open.
+    /// Keys double as display names here (no pad_names rows in the test
+    /// vault); layouts ride the same poll. Revision 1: the headless
+    /// adapter sits at topology zero.
+    fn sync_test_pads(editor: &Rc<Editor>) {
+        let committed = editor.vm.snapshot();
+        editor.sync_pads(
+            1,
+            TEST_PAD_NAMES.iter().map(|name| name.to_string()).collect(),
+            test_layouts(&TEST_PAD_NAMES),
+            &committed,
+        );
+    }
+    fn test_layouts(names: &[&str]) -> std::collections::BTreeMap<String, PadLayout> {
+        names
+            .iter()
+            .map(|name| (name.to_string(), nerust_input_traits::PadLayout::Xbox))
+            .collect()
+    }
+    fn port_of(editor: &Rc<Editor>, device: &str) -> Option<usize> {
+        editor
+            .vm
+            .gamepads
+            .view
+            .get()
+            .pads
+            .iter()
+            .find(|row| row.device == device)
+            .and_then(|row| row.port)
+    }
+    fn deadzone_of(editor: &Rc<Editor>, device: &str) -> u8 {
+        editor
+            .vm
+            .gamepads
+            .view
+            .get()
+            .pads
+            .iter()
+            .find(|row| row.device == device)
+            .map(|row| row.deadzone)
+            .unwrap()
+    }
+
+    fn test_blocks(
+        editor: &Rc<Editor>,
+        capture: &Capture,
+        clear: &Capture,
+    ) -> Vec<Keyed<GamepadBlock>> {
+        sync_test_pads(editor);
+        gamepads_blocks(editor, capture, clear).get()
+    }
 
     /// Gamepads blocks render one block per enumerated pad (assignment
-    /// radio, deadzone, D-pad source, per-system mappings), and writing
+    /// radio, deadzone, per-device switches, per-system mappings), and writing
     /// a row routes through the gamepad view model. Pre-backend
     /// enumeration is empty.
     #[test]
@@ -953,10 +1227,10 @@ mod tests {
         let clear = noop_capture(&executor);
         // No backend pads enumerated: no blocks, like the live dialog.
         assert!(
-            gamepads_blocks(&editor, &capture, &clear, 0).is_empty(),
+            gamepads_blocks(&editor, &capture, &clear).get().is_empty(),
             "no enumerated pads means no blocks"
         );
-        let blocks = gamepads_blocks(&editor, &capture, &clear, TEST_PAD_COUNT);
+        let blocks = test_blocks(&editor, &capture, &clear);
         assert_eq!(blocks.len(), 2, "one block per enumerated pad");
         let snapshot = blocks[0].model.snapshot();
         let assignment = snapshot
@@ -966,45 +1240,51 @@ mod tests {
             .model
             .snapshot();
         assert_eq!(assignment.choices.get().len(), 3, "none plus two players");
-        assert_eq!(assignment.selected.get(), "0", "pad 0 drives player 1");
-        assert_eq!(snapshot.label.get(), "Gamepad 1");
-        assert!(
-            !snapshot
-                .deadzone
-                .as_ref()
-                .expect("deadzone row builds")
-                .model
-                .snapshot()
-                .label
-                .get()
-                .is_empty()
-        );
-        assert!(
-            !snapshot
-                .dpad
-                .as_ref()
-                .expect("dpad row builds")
-                .model
-                .snapshot()
-                .label
-                .get()
-                .is_empty()
-        );
         assert_eq!(
-            snapshot.deadzone.as_ref().expect("deadzone row builds").key,
-            "pad-0-deadzone"
+            assignment.selected.get(),
+            "none",
+            "fresh pads park until claimed"
         );
-        assert_eq!(
-            snapshot.dpad.as_ref().expect("dpad row builds").key,
-            "pad-0-dpad"
+        // Headings name the connected pad; the tab title shares the
+        // heading derivation, so renames track it.
+        assert_eq!(snapshot.label.get(), "Alpha Pad");
+        assert_eq!(snapshot.tab_label, "Alpha Pad");
+        // Deadzone is a 1%-step slider across the schema range, never
+        // blank: the default renders its value with a localized caption.
+        assert_eq!(snapshot.deadzone.get(), 10.0, "default deadzone");
+        assert!(
+            snapshot.deadzone_label.get().contains("10"),
+            "slider caption shows the percent"
         );
+        // Per-device switches render one labeled row each, all on by
+        // default; keys stay stable for the surface backend.
+        for (field, key, want) in [
+            (
+                &snapshot.stick_left,
+                "pad-Alpha Pad-stick-left",
+                "Left stick",
+            ),
+            (
+                &snapshot.stick_right,
+                "pad-Alpha Pad-stick-right",
+                "Right stick",
+            ),
+            (&snapshot.dpad, "pad-Alpha Pad-dpad", "D-pad"),
+        ] {
+            let row = field.as_ref().expect("device row builds").model.snapshot();
+            assert!(!row.label.get().is_empty());
+            assert_eq!(row.label.get(), want);
+            assert_eq!(field.as_ref().expect("device row builds").key, key);
+            assert_eq!(row.selected.get(), "1", "devices default on");
+        }
         // Reassigning to player 2 parks rivals: the radio re-reads there.
         editor
             .vm
             .gamepads
-            .set_pad_port(0, Some(1))
+            .set_pad_port("Alpha Pad", Some(1))
             .expect("port applies");
-        let selected: Vec<String> = gamepads_blocks(&editor, &capture, &clear, TEST_PAD_COUNT)
+        let selected: Vec<String> = gamepads_blocks(&editor, &capture, &clear)
+            .get()
             .iter()
             .map(|block| {
                 block
@@ -1023,37 +1303,710 @@ mod tests {
         editor
             .vm
             .gamepads
-            .set_pad_port(0, Some(0))
+            .set_pad_port("Alpha Pad", Some(0))
             .expect("port restores");
-        // Deadzone writes route through the view model and grow the table.
-        let zone = snapshot
-            .deadzone
-            .as_ref()
-            .expect("deadzone row builds")
-            .model
-            .snapshot();
-        assert!(zone.selected.set("2".to_string()));
-        assert_eq!(editor.vm.gamepads.view.get().pads[0].deadzone, 10);
+        // Deadzone slider writes route through the view model, grow the
+        // table, and render off-list values instead of blanking: the old
+        // choice row showed empty for anything outside its steps.
+        assert!(snapshot.deadzone.set(12.0));
+        assert_eq!(deadzone_of(&editor, "Alpha Pad"), 12);
+        assert!(
+            snapshot.deadzone_label.get().contains("12"),
+            "off-step value renders, not blank"
+        );
+        assert!(!snapshot.deadzone.set(12.5), "fractional percent rejected");
+        assert_eq!(deadzone_of(&editor, "Alpha Pad"), 12);
     }
 
-    /// Controllers pages are per-system: controller-type slots,
-    /// keyboard mapping tables, and the static always-on keyboard
-    /// note. Machine settings fields live on the Advanced tab's system
-    /// pages, never here. No port state lives here (gamepad assignment
-    /// lives on the Gamepads page) and no page carries a reset.
+    /// Pad system tabs: one tab per machine in input order, each carrying
+    /// that system's live mapping sections, plus a trailing Shortcuts
+    /// tab with the shared global actions.
+    #[test]
+    fn gamepad_system_tabs_list_per_machine_sections() {
+        let (editor, _adapter, _dir) = headless_editor();
+        let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
+        let capture = noop_capture(&executor);
+        let clear = noop_capture(&executor);
+        editor
+            .vm
+            .gamepads
+            .set_pad_port("Alpha Pad", Some(0))
+            .expect("pad assigns");
+        let blocks = test_blocks(&editor, &capture, &clear);
+        let snapshot = blocks[0].model.snapshot();
+        let mut expected: Vec<String> = editor
+            .vm
+            .inputs()
+            .iter()
+            .map(|input| input.display_name().to_string())
+            .collect();
+        expected.push(editor.tr(UiText::Shortcuts).get());
+        assert!(!expected.is_empty(), "test factories provide machines");
+        let pages = snapshot.system_pages.get();
+        assert_eq!(
+            pages
+                .iter()
+                .map(|page| page.model.snapshot().label.clone())
+                .collect::<Vec<_>>(),
+            expected,
+            "machine tabs in input order plus trailing shortcuts"
+        );
+        assert!(
+            pages
+                .iter()
+                .all(|page| page.key.starts_with("pad-Alpha Pad-system-")
+                    || page.key == "pad-Alpha Pad-shortcuts"),
+            "system tab keys stay stable across rebuilds"
+        );
+        assert!(
+            snapshot.system_selection.get().is_empty(),
+            "per-pad system selection starts unset like the page tabs"
+        );
+        for page in &pages {
+            let _ = page.model.snapshot().sections.get();
+        }
+    }
+
+    /// Capturing a pad button refreshes the mapping rows in place: the
+    /// override lands in pad bindings, the input views change, and the
+    /// cached pages re-fire with the new label instead of going stale.
+    /// The old unit legs (`|_| ()`) suppressed every post-build
+    /// notification via `distinct`, so rows froze at dialog-open values.
+    /// Note: plain `.get()` reads always pull live values, so this test
+    /// counts push notifications instead of re-reading row text.
+    #[test]
+    fn gamepad_capture_refreshes_mapping_row() {
+        use nerust_input_traits::StandardButton;
+        let (editor, _adapter, _dir) = headless_editor();
+        let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
+        let capture = noop_capture(&executor);
+        let clear = noop_capture(&executor);
+        editor
+            .vm
+            .gamepads
+            .set_pad_port("Alpha Pad", Some(0))
+            .expect("pad assigns");
+        let blocks = test_blocks(&editor, &capture, &clear);
+        let snapshot = blocks[0].model.snapshot();
+        let layout = PadLayout::default();
+        let slot = port_of(&editor, "Alpha Pad");
+        let target = editor
+            .vm
+            .inputs()
+            .iter()
+            .filter_map(|input| input.pad_sections("Alpha Pad", slot, layout))
+            .flat_map(|section| section.rows)
+            .find(|row| matches!(row.target, CaptureTarget::PadBinding { .. }))
+            .map(|row| row.target)
+            .expect("a pad mapping row exists");
+        // Push notifications on one live system page: one synchronous
+        // fire for subscribing, one more per genuine rebuild.
+        let page = snapshot
+            .system_pages
+            .get()
+            .into_iter()
+            .find(|page| !page.model.snapshot().sections.get().is_empty())
+            .expect("a non-empty system page")
+            .model
+            .snapshot();
+        let fires = Rc::new(std::cell::Cell::new(0usize));
+        let _subscription = page.sections.subscribe({
+            let fires = fires.clone();
+            Rc::new(move |_| fires.set(fires.get() + 1))
+        });
+        let subscribed = fires.get();
+        assert!(subscribed >= 1, "subscribing replays the current pages");
+        editor
+            .vm
+            .capture
+            .start_capture(target)
+            .expect("capture starts");
+        assert_eq!(
+            fires.get(),
+            subscribed,
+            "arming capture alone rebuilds nothing"
+        );
+        editor.vm.capture.apply_captured_pad(button());
+        assert_eq!(
+            fires.get(),
+            subscribed + 1,
+            "committing the press rebuilds pages"
+        );
+        // The rebuilt rows show the new button, and the override is
+        // recorded in a machine table.
+        let layout = PadLayout::default();
+        let expected = nerust_settings_core::labels::pad_cap(button(), layout).to_string();
+        let shown = page
+            .sections
+            .get()
+            .iter()
+            .flat_map(|page| page.model.snapshot().rows.get())
+            .map(|row| row.model.snapshot().value.get())
+            .collect::<Vec<_>>();
+        assert!(
+            shown.contains(&expected),
+            "rebuilt rows show the new button"
+        );
+        let recorded = editor
+            .vm
+            .inputs()
+            .iter()
+            .any(|input| input.view.get().pad_fingerprint != 0);
+        assert!(recorded, "override recorded in a machine table");
+
+        fn button() -> StandardButton {
+            StandardButton::South
+        }
+    }
+
+    /// Assignment radio roundtrip through the actual ChoiceRow store:
+    /// writing the choice id ("1" for player 2) must land in settings
+    /// and park same-port rivals, exactly as the UI drives it.
+    #[test]
+    fn gamepad_assignment_radio_write_reaches_settings() {
+        let (editor, _adapter, _dir) = headless_editor();
+        let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
+        let capture = noop_capture(&executor);
+        let clear = noop_capture(&executor);
+        let blocks = test_blocks(&editor, &capture, &clear);
+        let radio = blocks[0]
+            .model
+            .snapshot()
+            .assignment
+            .as_ref()
+            .expect("assignment radio builds")
+            .model
+            .snapshot();
+        assert!(radio.selected.set("1".to_string()));
+        assert_eq!(port_of(&editor, "Alpha Pad"), Some(1));
+        assert_eq!(port_of(&editor, "Beta Pad"), None);
+        let selected: Vec<String> = gamepads_blocks(&editor, &capture, &clear)
+            .get()
+            .iter()
+            .map(|block| {
+                block
+                    .model
+                    .snapshot()
+                    .assignment
+                    .as_ref()
+                    .expect("assignment radio builds")
+                    .model
+                    .snapshot()
+                    .selected
+                    .get()
+            })
+            .collect();
+        assert_eq!(selected, vec!["1".to_string(), "none".to_string()]);
+    }
+
+    /// Inner console tabs switch: the per-pad system selection binding
+    /// writes through (it used to hang off a dropped store, so tab
+    /// switches silently died), and a hotplug rebuild keeps the choice.
+    #[test]
+    fn gamepad_system_selection_switches_console_tabs() {
+        let (editor, _adapter, _dir) = headless_editor();
+        let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
+        let capture = noop_capture(&executor);
+        let clear = noop_capture(&executor);
+        let blocks = test_blocks(&editor, &capture, &clear);
+        let snapshot = blocks[0].model.snapshot();
+        let pages = snapshot.system_pages.get();
+        assert!(!pages.is_empty(), "test machines provide console tabs");
+        // Switch to a named tab from the unset default: with the old
+        // dropped store this write silently died and tabs never switched.
+        let target = pages.last().expect("last console tab").key.clone();
+        assert!(
+            snapshot.system_selection.set(target.clone()),
+            "inner tab selection accepts the switch"
+        );
+        assert_eq!(snapshot.system_selection.get(), target);
+        // A hotplug rebuild replaces the blocks but not the Editor-owned
+        // selection store, so the open console tab stays put.
+        let committed = editor.vm.snapshot();
+        editor.sync_pads(
+            2,
+            ["Alpha Pad", "Beta Pad", "Gamma Pad"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            test_layouts(&["Alpha Pad", "Beta Pad", "Gamma Pad"]),
+            &committed,
+        );
+        let rebuilt = gamepads_blocks(&editor, &capture, &clear).get();
+        assert_eq!(rebuilt.len(), 3, "hotplug grows the blocks");
+        assert_eq!(
+            rebuilt[0].model.snapshot().system_selection.get(),
+            target,
+            "console tab survives the rebuild"
+        );
+    }
+
+    /// Hotplug while open adds a named block and drops it on disconnect;
+    /// an unnamed rank falls back to the rank label instead of showing
+    /// a stale name.
+    #[test]
+    fn gamepad_hotplug_adds_named_block_while_open() {
+        let (editor, _adapter, _dir) = headless_editor();
+        let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
+        let capture = noop_capture(&executor);
+        let clear = noop_capture(&executor);
+        assert!(
+            gamepads_blocks(&editor, &capture, &clear).get().is_empty(),
+            "dialog opens with no pads"
+        );
+        assert!(
+            editor.sync_pads(
+                1,
+                vec!["Hot Pad".to_string()],
+                test_layouts(&["Hot Pad"]),
+                &editor.vm.snapshot(),
+            ),
+            "connect reports a change"
+        );
+        let blocks = gamepads_blocks(&editor, &capture, &clear).get();
+        assert_eq!(blocks.len(), 1, "connected pad gains a block");
+        assert_eq!(blocks[0].model.snapshot().label.get(), "Hot Pad");
+        assert_eq!(blocks[0].model.snapshot().tab_label, "Hot Pad");
+        assert!(
+            !editor.sync_pads(
+                1,
+                vec!["Hot Pad".to_string()],
+                test_layouts(&["Hot Pad"]),
+                &editor.vm.snapshot(),
+            ),
+            "identical resync is a no-op"
+        );
+        // Disconnect drops the block instead of stranding a stale entry.
+        assert!(editor.sync_pads(
+            2,
+            vec![],
+            std::collections::BTreeMap::new(),
+            &editor.vm.snapshot()
+        ));
+        assert!(
+            gamepads_blocks(&editor, &capture, &clear).get().is_empty(),
+            "disconnect removes the block"
+        );
+        assert!(editor.sync_pads(
+            3,
+            vec![String::new()],
+            test_layouts(&[""]),
+            &editor.vm.snapshot()
+        ));
+        let blocks = gamepads_blocks(&editor, &capture, &clear).get();
+        assert!(
+            blocks[0].model.snapshot().label.get().is_empty(),
+            "empty descriptors stay empty (connects reject them)"
+        );
+    }
+
+    /// Connect-while-open adopts the committed row: a first pad arriving
+    /// after the dialog opened shows its vault name (never the UUID-hex
+    /// key) and its claimed Player 1 (never unassigned), and the draft
+    /// keeps the row so saving preserves the claim instead of wiping it.
+    #[test]
+    fn hotplug_adopts_committed_claim_and_name() {
+        let (editor, _adapter, _dir) = headless_editor();
+        let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
+        let capture = noop_capture(&executor);
+        let clear = noop_capture(&executor);
+        // Dialog opened with no pads; the session connect claims Player 1
+        // and writes the display name to the committed snapshot.
+        let mut committed = editor.vm.snapshot();
+        committed
+            .shared
+            .input
+            .gamepad
+            .pad_ports
+            .insert("0300uuidhex".to_string(), Default::default());
+        committed
+            .shared
+            .input
+            .gamepad
+            .pad_ports
+            .get_mut("0300uuidhex")
+            .expect("inserted row")
+            .slot = Some(0);
+        committed
+            .shared
+            .input
+            .gamepad
+            .pad_names
+            .insert("0300uuidhex".to_string(), "Real Pad".to_string());
+        assert!(
+            editor.sync_pads(
+                1,
+                vec!["0300uuidhex".to_string()],
+                test_layouts(&["0300uuidhex"]),
+                &committed,
+            ),
+            "connect reports a change"
+        );
+        let blocks = gamepads_blocks(&editor, &capture, &clear).get();
+        assert_eq!(blocks.len(), 1, "connected pad gains a block");
+        assert_eq!(blocks[0].model.snapshot().label.get(), "Real Pad");
+        assert_eq!(blocks[0].model.snapshot().tab_label, "Real Pad");
+        let assignment = blocks[0]
+            .model
+            .snapshot()
+            .assignment
+            .clone()
+            .expect("assignment row renders");
+        assert_eq!(
+            assignment.model.snapshot().selected.get(),
+            "0",
+            "fresh claim reads Player 1, not unassigned"
+        );
+        // The draft keeps the adopted row, so a later save preserves the
+        // session claim instead of wiping it.
+        assert_eq!(
+            editor.vm.snapshot().shared.input.gamepad.pad_ports["0300uuidhex"].slot,
+            Some(0)
+        );
+        assert_eq!(
+            editor.vm.snapshot().shared.input.gamepad.pad_names["0300uuidhex"],
+            "Real Pad"
+        );
+    }
+
+    /// UUID-hex keys resolve through the vault display names; keys
+    /// without a stored name fall back to the key itself.
+    #[test]
+    fn pad_entries_resolve_vault_names_with_key_fallback() {
+        use super::super::pad_entries;
+        let live = vec!["0300uuidhex".to_string(), "bare-pad".to_string()];
+        let names =
+            std::collections::BTreeMap::from([("0300uuidhex".to_string(), "My Pad".to_string())]);
+        let entries = pad_entries(live, &test_layouts(&["0300uuidhex", "bare-pad"]), &names);
+        assert_eq!(entries[0].device, "0300uuidhex");
+        assert_eq!(entries[0].name, "My Pad");
+        assert_eq!(entries[1].device, "bare-pad");
+        assert_eq!(entries[1].name, "bare-pad");
+    }
+
+    /// Disconnecting the selected pad falls the outer tab selection back
+    /// to the first live pad instead of stranding it on a removed block.
+    #[test]
+    fn gamepad_disconnect_resets_dangling_tab_selection() {
+        let (editor, _adapter, _dir) = headless_editor();
+        let committed = editor.vm.snapshot();
+        editor.sync_pads(
+            1,
+            vec!["Alpha Pad".to_string(), "Beta Pad".to_string()],
+            test_layouts(&["Alpha Pad", "Beta Pad"]),
+            &committed,
+        );
+        let _ = editor
+            .gamepads_page
+            .update(|page: &mut String| *page = "pad-Beta Pad".to_string());
+        let committed = editor.vm.snapshot();
+        assert!(editor.sync_pads(
+            2,
+            vec!["Alpha Pad".to_string()],
+            test_layouts(&["Alpha Pad"]),
+            &committed,
+        ));
+        assert_eq!(
+            editor.gamepads_page.with(|page| page.clone()),
+            "pad-Alpha Pad",
+            "selection falls back to the first live pad"
+        );
+    }
+    /// Mapping rows name the connected pad's caps: a Sony pad shows its
+    /// printed symbols, not the fallback diamond.
+    #[test]
+    fn gamepad_mapping_rows_follow_connected_vendor() {
+        use nerust_input_traits::{PadLayout, SONY_VENDOR_ID};
+        let (editor, _adapter, _dir) = headless_editor();
+        let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
+        let capture = noop_capture(&executor);
+        let clear = noop_capture(&executor);
+        editor
+            .vm
+            .gamepads
+            .set_pad_port("Sony Pad", Some(0))
+            .expect("pad assigns");
+        let committed = editor.vm.snapshot();
+        editor.sync_pads(
+            1,
+            vec!["Sony Pad".to_string()],
+            std::collections::BTreeMap::from([(
+                "Sony Pad".to_string(),
+                PadLayout::for_vendor(Some(SONY_VENDOR_ID)),
+            )]),
+            &committed,
+        );
+        let blocks = gamepads_blocks(&editor, &capture, &clear).get();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].model.snapshot().label.get(), "Sony Pad");
+        let values: Vec<String> = blocks[0]
+            .model
+            .snapshot()
+            .system_pages
+            .get()
+            .iter()
+            .flat_map(|page| page.model.snapshot().sections.get())
+            .flat_map(|page| page.model.snapshot().rows.get())
+            .map(|row| row.model.snapshot().value.get())
+            .collect();
+        assert!(
+            values.iter().any(|value| value == "×"),
+            "Sony South cap renders its symbol: {values:?}"
+        );
+        // The tab title already names the machine, so machine subtitles
+        // name the driven player; the trailing shortcuts page blanks its
+        // subtitle instead of repeating its own tab title, and the blank
+        // header collapses instead of leaving an empty row.
+        let subtitles: Vec<(String, bool)> = blocks[0]
+            .model
+            .snapshot()
+            .system_pages
+            .get()
+            .iter()
+            .flat_map(|page| page.model.snapshot().sections.get())
+            .map(|page| {
+                let snapshot = page.model.snapshot();
+                (snapshot.label.get(), snapshot.show_label.get())
+            })
+            .collect();
+        assert!(
+            !subtitles.is_empty()
+                && subtitles
+                    .iter()
+                    .all(|(label, show)| (*label == "Player 1" && *show)
+                        || (label.is_empty() && !show)),
+            "player subtitles show, blank shortcuts subtitle collapses: {subtitles:?}"
+        );
+        assert!(
+            subtitles.iter().any(|(label, _)| label.is_empty()),
+            "shortcuts page blanks its repeated title: {subtitles:?}"
+        );
+    }
+
+    /// Unassigned pads show one hint tab instead of a blank tab per
+    /// machine: the hint names the missing assignment step, and the
+    /// shortcuts tab stays available either way.
+    #[test]
+    fn unassigned_pad_shows_hint_instead_of_blank_tabs() {
+        let (editor, _adapter, _dir) = headless_editor();
+        let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
+        let capture = noop_capture(&executor);
+        let clear = noop_capture(&executor);
+        let committed = editor.vm.snapshot();
+        editor.sync_pads(
+            1,
+            vec!["Alpha Pad".to_string()],
+            test_layouts(&["Alpha Pad"]),
+            &committed,
+        );
+        editor
+            .vm
+            .gamepads
+            .set_pad_port("Alpha Pad", None)
+            .expect("pad unassigns");
+        let pages = gamepads_blocks(&editor, &capture, &clear)
+            .get()
+            .into_iter()
+            .next()
+            .expect("one block")
+            .model
+            .snapshot()
+            .system_pages
+            .get();
+        assert_eq!(pages.len(), 2, "hint tab plus shortcuts tab");
+        let hint = pages[0].model.snapshot();
+        assert!(
+            !hint.label.is_empty(),
+            "hint tab carries a title, never a blank strip"
+        );
+        let sections = hint.sections.get();
+        assert_eq!(sections.len(), 1, "one hint section, not N blank tabs");
+        let section = sections[0].model.snapshot();
+        assert!(
+            section.label.get().contains("player"),
+            "hint section names the missing assignment: {:?}",
+            section.label.get()
+        );
+        assert!(section.rows.get().is_empty(), "hint carries no dead rows");
+        assert!(
+            !pages[1].model.snapshot().sections.get().is_empty(),
+            "shortcuts tab stays available while unassigned"
+        );
+    }
+
+    /// Shortcut rows accept controller buttons on their own pad: arming
+    /// a per-pad shortcut target arms the pad poll, and the pressed
+    /// button lands on that pad's column while the keyboard column and
+    /// other pads stay untouched.
+    #[test]
+    fn shortcut_capture_accepts_pad_button() {
+        use nerust_input_traits::StandardButton;
+        use nerust_settings_core::{editor::current_pad_binding, model::input::ShortcutAction};
+        let (editor, _adapter, _dir) = headless_editor();
+        let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
+        let capture = noop_capture(&executor);
+        let clear = noop_capture(&executor);
+        // Two pads live so the other pad's independence is observable.
+        let committed = editor.vm.snapshot();
+        editor.sync_pads(
+            1,
+            vec!["Alpha Pad".to_string(), "Beta Pad".to_string()],
+            test_layouts(&["Alpha Pad", "Beta Pad"]),
+            &committed,
+        );
+        let target = CaptureTarget::PadShortcut {
+            pad: "Alpha Pad".to_string(),
+            action: ShortcutAction::TogglePause,
+        };
+        assert!(!editor.pad_capture_armed(), "no target armed initially");
+        editor
+            .vm
+            .capture
+            .start_capture(target.clone())
+            .expect("shortcut capture starts");
+        assert!(
+            editor.pad_capture_armed(),
+            "per-pad shortcut targets arm the pad poll"
+        );
+        editor.vm.capture.cancel_capture();
+        assert!(!editor.pad_capture_armed(), "cancel disarms the pad poll");
+        editor
+            .vm
+            .capture
+            .start_capture(target.clone())
+            .expect("shortcut capture restarts");
+        editor.apply_captured_pad(StandardButton::South);
+        let snapshot = editor.vm.snapshot();
+        assert_eq!(
+            current_pad_binding(&snapshot, &target),
+            Some(StandardButton::South),
+            "pad press lands on that pad's shortcut column"
+        );
+        assert!(
+            editor.vm.capture.view.get().target.is_none(),
+            "capture completes in one press"
+        );
+        assert!(
+            !editor.pad_capture_armed(),
+            "completion disarms the pad poll"
+        );
+        // The pad's own Shortcuts sub-tab shows the captured button on
+        // the same row; the other pad's sub-tab does not mirror it.
+        let blocks = gamepads_blocks(&editor, &capture, &clear).get();
+        let want = nerust_settings_core::labels::pad_cap(
+            StandardButton::South,
+            nerust_input_traits::PadLayout::Xbox,
+        );
+        let shown: Vec<String> = blocks[0]
+            .model
+            .snapshot()
+            .system_pages
+            .get()
+            .iter()
+            .find(|page| page.key == "pad-Alpha Pad-shortcuts")
+            .expect("pad 0 shortcuts sub-tab exists")
+            .model
+            .snapshot()
+            .sections
+            .get()
+            .iter()
+            .flat_map(|page| page.model.snapshot().rows.get())
+            .filter(|row| row.model.snapshot().value.get() == want)
+            .map(|row| row.key.clone())
+            .collect();
+        assert_eq!(shown.len(), 1, "exactly the captured row shows {want}");
+        // A second pad captures independently: pad 1 takes Guide while
+        // pad 0 keeps South.
+        let other = CaptureTarget::PadShortcut {
+            pad: "Beta Pad".to_string(),
+            action: ShortcutAction::TogglePause,
+        };
+        editor
+            .vm
+            .capture
+            .start_capture(other.clone())
+            .expect("second pad capture starts");
+        editor.apply_captured_pad(StandardButton::Guide);
+        let snapshot = editor.vm.snapshot();
+        assert_eq!(
+            current_pad_binding(&snapshot, &target),
+            Some(StandardButton::South),
+            "pad 0 keeps its own button"
+        );
+        assert_eq!(
+            current_pad_binding(&snapshot, &other),
+            Some(StandardButton::Guide),
+            "pad 1 captures independently"
+        );
+        // The committed button re-renders live: subscribing after arming
+        // fires once on the commit with the new cap, so the dialog never
+        // needs a reopen to show it. (Arming itself also re-renders, to
+        // surface the capture prompt.)
+        let third = CaptureTarget::PadShortcut {
+            pad: "Alpha Pad".to_string(),
+            action: ShortcutAction::TogglePause,
+        };
+        editor
+            .vm
+            .capture
+            .start_capture(third)
+            .expect("third capture starts");
+        let blocks = test_blocks(&editor, &capture, &clear);
+        let page = blocks[0]
+            .model
+            .snapshot()
+            .system_pages
+            .get()
+            .into_iter()
+            .find(|page| page.key == "pad-Alpha Pad-shortcuts")
+            .expect("pad 0 shortcuts sub-tab exists")
+            .model
+            .snapshot();
+        let fires = Rc::new(std::cell::Cell::new(0usize));
+        let _subscription = page.sections.subscribe({
+            let fires = fires.clone();
+            Rc::new(move |_| fires.set(fires.get() + 1))
+        });
+        let subscribed = fires.get();
+        editor.apply_captured_pad(StandardButton::North);
+        assert_eq!(
+            fires.get(),
+            subscribed + 1,
+            "committing the press rebuilds the sub-tab"
+        );
+        let shown = page
+            .sections
+            .get()
+            .iter()
+            .flat_map(|page| page.model.snapshot().rows.get())
+            .map(|row| row.model.snapshot().value.get())
+            .collect::<Vec<_>>();
+        assert!(
+            shown.iter().any(|value| value == "Y"),
+            "rebuilt rows show the new button: {shown:?}"
+        );
+    }
+
+    /// Controllers pages are per-system (controller-type slots,
+    /// keyboard mapping tables, static always-on keyboard note) plus a
+    /// trailing Shortcuts page for the keyboard-driven global actions.
+    /// Machine settings fields live on the Advanced tab's system pages,
+    /// never here. No port state lives here (gamepad assignment lives on
+    /// the Gamepads page); only the shortcuts page carries a reset.
     #[test]
     fn controllers_pages_list_per_system_slots_and_keys() {
         let (editor, _adapter, _dir) = headless_editor();
         let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
         let capture = noop_capture(&executor);
         let clear = noop_capture(&executor);
-        let pages = controllers_pages(&editor, &capture, &clear);
+        let pages = controllers_pages(&editor, &capture, &clear, &noop_reset(&executor));
         assert_eq!(
             pages.len(),
-            editor.vm.inputs().len(),
-            "one page per machine"
+            editor.vm.inputs().len() + 1,
+            "one page per machine plus shortcuts"
         );
-        for page in &pages {
+        let (machines, trailing) = pages.split_at(pages.len() - 1);
+        for page in machines {
             let snapshot = page.model.snapshot();
             assert!(!snapshot.label.is_empty());
             assert!(
@@ -1081,7 +2034,25 @@ mod tests {
                 !snapshot.keyboard_note.get().is_empty(),
                 "always-on keyboard note renders"
             );
+            assert!(snapshot.show_note.get(), "machine note stays visible");
+            assert!(snapshot.resets.is_empty(), "machine pages own no reset");
         }
+        let shortcuts = trailing
+            .first()
+            .expect("trailing shortcuts page")
+            .model
+            .snapshot();
+        assert_eq!(
+            shortcuts.label,
+            editor.tr(UiText::Shortcuts).get(),
+            "shortcuts ride along as the last tab"
+        );
+        assert!(shortcuts.slots.is_empty(), "shortcuts own no slots");
+        assert!(
+            !shortcuts.show_note.get(),
+            "empty shortcuts note collapses instead of leaving a blank row"
+        );
+        assert_eq!(shortcuts.resets.len(), 1, "shortcuts carry reset");
         // Slot writes route through the input view model.
         let slot = pages
             .iter()
@@ -1201,11 +2172,11 @@ mod tests {
         let executor: Rc<dyn panechord::Executor> = Rc::new(TestExecutor);
         let capture = noop_capture(&executor);
         let clear = noop_capture(&executor);
-        let controllers = controllers_pages(&editor, &capture, &clear);
+        let controllers = controllers_pages(&editor, &capture, &clear, &noop_reset(&executor));
         assert_eq!(
             controllers.len(),
-            editor.vm.inputs().len(),
-            "one controllers page per machine"
+            editor.vm.inputs().len() + 1,
+            "machine pages plus trailing shortcuts"
         );
         // Every machine slot lands on its own controllers page.
         let mut slot_total = 0;
@@ -1529,7 +2500,7 @@ mod tests {
         let capture = noop_capture(&executor);
         let clear = noop_capture(&executor);
         let mut seen_pages = std::collections::BTreeSet::new();
-        for page in &controllers_pages(&editor, &capture, &clear) {
+        for page in &controllers_pages(&editor, &capture, &clear, &noop_reset(&executor)) {
             assert!(
                 seen_pages.insert(page.key.clone()),
                 "duplicate controllers page key {}",
@@ -1546,21 +2517,30 @@ mod tests {
                 );
             }
         }
-        for block in &gamepads_blocks(&editor, &capture, &clear, TEST_PAD_COUNT) {
+        for block in &test_blocks(&editor, &capture, &clear) {
             assert!(
                 seen_pages.insert(block.key.clone()),
                 "duplicate gamepad block key {}",
                 block.key
             );
-            let sections = block.model.snapshot().sections.get();
-            let mut seen_sections = std::collections::BTreeSet::new();
-            for section in &sections {
+            let mut seen_system_pages = std::collections::BTreeSet::new();
+            for system_page in block.model.snapshot().system_pages.get() {
                 assert!(
-                    seen_sections.insert(section.key.clone()),
-                    "duplicate section key {} in block {}",
-                    section.key,
+                    seen_system_pages.insert(system_page.key.clone()),
+                    "duplicate system page key {} in block {}",
+                    system_page.key,
                     block.key
                 );
+                let mut seen_sections = std::collections::BTreeSet::new();
+                for section in system_page.model.snapshot().sections.get() {
+                    assert!(
+                        seen_sections.insert(section.key.clone()),
+                        "duplicate section key {} in page {} of block {}",
+                        section.key,
+                        system_page.key,
+                        block.key
+                    );
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 use std::{collections::HashSet, path::Path, sync::Arc};
 
+use crate::gamepad;
 use nerust_core_traits::{audio::AudioBackendRegistry, identity::SystemId};
 use nerust_gui_application::{
     EmulationPort, FramePort, HistoryPort, KeyboardPort, MediaPort, SessionAction,
@@ -11,8 +12,24 @@ use nerust_gui_shell::{
     registry::SystemRegistry,
     session::{KeyboardShortcut, SessionHandle, access::PauseControl, commands::SessionCommand},
 };
+use nerust_input_traits::{GamepadEvent, MotionSource, PollSource, RumbleSink, StandardButton};
 use nerust_render_traits::{FrameBuffer, VideoRenderProfile};
 use nerust_system_traits::factory::load::{DynSystemLoadOptions, MediaObject, ResolvedLoadRequest};
+
+/// First-press button completing an armed pad capture. Button presses
+/// complete at the edge; trigger pulls have no digital edge (dropped in
+/// `convert`), so a deliberate squeeze completes from axis travel.
+/// Shared by the gilrs and GameController batches.
+fn peel_capture_button(event: &GamepadEvent) -> Option<StandardButton> {
+    match event {
+        GamepadEvent::Button {
+            button,
+            pressed: true,
+        } => Some(*button),
+        GamepadEvent::Axis { axis, value } => gamepad::trigger_capture_button(*axis, *value),
+        _ => None,
+    }
+}
 
 pub struct SessionAdapter {
     session: SessionHandle,
@@ -22,6 +39,20 @@ pub struct SessionAdapter {
     pressed_keys: HashSet<nerust_input_traits::Key>,
     audio: Arc<AudioBackendRegistry>,
     osd: nerust_gui_shell::session::osd::OsdManager,
+    /// Frame-polled gilrs reader, lazily created and retried.
+    /// `None` until the first successful probe; failures retry.
+    gamepads: Option<gamepad::GilrsPoller>,
+    /// Rumble sink and motion producer for the peripheral tick. macOS
+    /// motion and rumble are live (GameController profile + haptics);
+    /// other platforms report honest absence until their drivers land.
+    rumble_sink: Box<dyn RumbleSink>,
+    motion_source: Box<dyn MotionSource>,
+    /// Edge state for the console-global rumble fan-out.
+    rumble_edge: gamepad::RumbleEdge,
+    /// macOS GameController input gap-filler state (edge detection per
+    /// controller). Other platforms have no gap to fill.
+    #[cfg(target_os = "macos")]
+    gc_pads: gamepad::GcPadPoller,
 }
 
 impl SessionAdapter {
@@ -37,20 +68,60 @@ impl SessionAdapter {
             .map_err(|error| error.to_string())
     }
 
-    /// Test-only access to the shell handle (pause/resume/reads).
+    /// Test-only mutable access to the shell handle (pause/resume/reads).
     /// Production reaches the session through the typed port traits.
     #[cfg(test)]
     pub(crate) fn handle(&self) -> &nerust_gui_shell::session::SessionHandle {
         &self.session
     }
 
-    /// Enumerated gamepad count for the settings dialog. Zero until
-    /// the gamepad backend connects its first pad. Snapshot at dialog
-    /// open; hotplug while open does not refresh. The dialog only needs
-    /// the count (row labels derive from the rank), so descriptors stay
-    /// in the session.
-    pub(crate) fn gamepad_count(&self) -> usize {
-        self.session.pad_descriptors().len()
+    /// Test-only mutable shell access: drives pad events straight into
+    /// the session so port-level flows (pause, gating) run against live
+    /// edge state.
+    #[cfg(test)]
+    pub(crate) fn handle_mut(&mut self) -> &mut nerust_gui_shell::session::SessionHandle {
+        &mut self.session
+    }
+
+    /// Live-connected pad descriptors for the settings dialog:
+    /// first-connect order. Disconnects vanish, reconnects reuse
+    /// their display slot.
+    pub(crate) fn live_pads(&self) -> Vec<String> {
+        self.session.live_pads()
+    }
+
+    /// Topology revision for the settings dialog poll: bumped on every
+    /// pad connect/disconnect.
+    pub(crate) fn pad_topology_revision(&self) -> u64 {
+        self.session.pad_topology_revision()
+    }
+
+    /// Button layouts aligned with [`Self::live_pads`]: the poller's USB
+    /// vendor per pad, resolved to a naming diamond. The kernel never
+    /// sees vendors; the join happens here, at the presentation edge.
+    pub(crate) fn pad_layouts(
+        &self,
+    ) -> std::collections::BTreeMap<String, nerust_input_traits::PadLayout> {
+        use nerust_input_traits::PadLayout;
+        let live = self.session.live_pads();
+        live.into_iter()
+            .map(|device| {
+                let vendor = self.gamepads.as_ref().and_then(|poller| {
+                    self.session
+                        .pad_device_for_descriptor(&device)
+                        .and_then(|id| poller.vendor_for(id))
+                });
+                (device, PadLayout::for_vendor(vendor))
+            })
+            .collect()
+    }
+
+    /// Committed settings snapshot for the settings dialog hotplug
+    /// sync: connect-time pad rows (slot claim, display name) land here
+    /// first, so the open dialog adopts them instead of rendering UUID
+    /// keys and unassigned slots from its stale draft.
+    pub(crate) fn committed_snapshot(&self) -> SettingsSnapshot {
+        self.session.settings_snapshot().clone()
     }
 
     pub(crate) fn ppu_live_begin(
@@ -180,6 +251,12 @@ impl SessionAdapter {
             pressed_keys: HashSet::new(),
             audio,
             osd: nerust_gui_shell::session::osd::OsdManager::new(),
+            gamepads: gamepad::GilrsPoller::new(),
+            rumble_sink: gamepad::rumble_sink(),
+            motion_source: gamepad::motion_source(),
+            rumble_edge: gamepad::RumbleEdge::default(),
+            #[cfg(target_os = "macos")]
+            gc_pads: gamepad::GcPadPoller::default(),
         })
     }
 
@@ -189,6 +266,83 @@ impl SessionAdapter {
 
     pub fn frame_counter(&self) -> u64 {
         self.session.tick_metrics().frame_counter
+    }
+
+    /// One frame of peripherals: pad batch, at most one motion sample,
+    /// and the console-global rumble level. Capture peels the first
+    /// press for the settings dialog; every other edge still applies.
+    pub(crate) fn poll_peripherals(
+        &mut self,
+        capture_armed: bool,
+    ) -> (Option<StandardButton>, Vec<KeyboardShortcut>) {
+        // macOS Home-gesture opt-out first: idempotent, so a pressed
+        // Guide has a chance to arrive as a normal button below.
+        #[cfg(target_os = "macos")]
+        gamepad::suppress_home_gesture();
+        if self.gamepads.is_none() {
+            self.gamepads = gamepad::GilrsPoller::new();
+        }
+        let mut captured = None;
+        let mut cuts = Vec::new();
+        if let Some(poller) = self.gamepads.as_mut() {
+            for event in poller.poll() {
+                if capture_armed
+                    && captured.is_none()
+                    && let Some(button) = peel_capture_button(&event.event)
+                {
+                    captured = Some(button);
+                    continue;
+                }
+                if let Some(cut) = self.session.apply_gamepad_event(event.device, event.event) {
+                    cuts.push(cut);
+                }
+            }
+        }
+        // macOS GameController gap-fill: pads gilrs hears nothing from
+        // still drive through here. Batches pair with live gilrs pads by
+        // order, and only when both sides agree on the count — anything
+        // else stays silent for the frame instead of risking the wrong
+        // player. Capture peels the same way as the gilrs batch above.
+        #[cfg(target_os = "macos")]
+        {
+            let gc_batches = self.gc_pads.poll();
+            let live = self.session.live_pads();
+            if gc_batches.len() == live.len() {
+                for (batch, descriptor) in gc_batches.into_iter().zip(live) {
+                    let Some(device) = self.session.pad_device_for_descriptor(&descriptor) else {
+                        continue;
+                    };
+                    for event in batch {
+                        if capture_armed
+                            && captured.is_none()
+                            && let Some(button) = peel_capture_button(&event)
+                        {
+                            captured = Some(button);
+                            continue;
+                        }
+                        if let Some(cut) = self.session.apply_gamepad_event(device, event) {
+                            cuts.push(cut);
+                        }
+                    }
+                }
+            }
+        }
+        // Motion only while a cartridge demands it (MBC7 tilt): without
+        // a demand the per-frame controller enumeration is pure waste.
+        if self.session.motion_requested()
+            && let Some(motion) = self.motion_source.poll_motion()
+        {
+            self.session.apply_motion(motion);
+        }
+        self.rumble_edge
+            .sync(self.session.rumble_intensity(), &mut *self.rumble_sink);
+        if !self.loaded() || self.metrics().paused {
+            // Suspended frames clear level state only: gameplay fields go
+            // neutral, but held inputs stay held so streaming axes never
+            // refire as fresh presses.
+            self.session.clear_fields_while_suspended();
+        }
+        (captured, cuts)
     }
 
     pub fn factories(&self) -> &[Arc<dyn nerust_system_traits::factory::CoreFactory>] {
@@ -261,7 +415,12 @@ impl EmulationPort for SessionAdapter {
         self.session.set_execution_held(held);
     }
     fn pause(&mut self) {
-        KeyboardPort::clear_input(self);
+        // No input wipe here: the press that caused this pause is still
+        // physically held, and per-tick suspend clears already neutralize
+        // gameplay fields while paused. Wiping edge state re-armed
+        // streaming triggers as fresh presses (press to pause, release to
+        // resume). Focus loss keeps its own full clear: releases may have
+        // been missed there.
         PauseControl::pause(&mut self.session);
     }
     fn resume(&mut self) {
@@ -298,7 +457,9 @@ impl KeyboardPort for SessionAdapter {
         }
         let shortcut = self.session.handle_keyboard_key(key, pressed);
         if !controller_enabled {
-            self.session.clear_input();
+            // Disabled-surface gating releases keyboard holds only. Pads
+            // keep their edge state (see `release_keyboard_presses`).
+            self.session.release_keyboard_presses();
         }
         shortcut
     }
@@ -629,6 +790,120 @@ mod tests {
         assert!(!adapter.loaded());
         assert!(!adapter.paused());
         assert_eq!(adapter.frame_counter(), 0);
+    }
+
+    #[test]
+    fn pause_keeps_held_trigger_edges() {
+        // Press-to-pause/release-to-resume flap: the pause transition
+        // used to full-clear the input, so the still-held trigger's next
+        // falling sample reconstructed as a fresh press and refired the
+        // shortcut. Pausing now preserves edge state; per-tick suspend
+        // clears already neutralize gameplay fields.
+        use nerust_gui_application::{EmulationPort, SettingsPort};
+        use nerust_input_traits::{GamepadAxis, GamepadEvent, StandardButton};
+        use nerust_settings_core::model::input::{ShortcutAction, ShortcutBinding};
+        let (mut adapter, _dir) = test_fixture::loaded_adapter();
+        let mut next = adapter.settings().clone();
+        // Two actions on two triggers: the edge machinery is
+        // action-agnostic, so a non-pause shortcut rides the same proof.
+        next.shared.input.shortcuts.keyboard = vec![
+            ShortcutBinding {
+                action: ShortcutAction::TogglePause,
+                key: None,
+                pads: std::collections::BTreeMap::from([(
+                    "test-pad-11".to_string(),
+                    StandardButton::RightTrigger,
+                )]),
+            },
+            ShortcutBinding {
+                action: ShortcutAction::Reset,
+                key: None,
+                pads: std::collections::BTreeMap::from([(
+                    "test-pad-11".to_string(),
+                    StandardButton::LeftTrigger,
+                )]),
+            },
+        ];
+        adapter
+            .apply_settings(next)
+            .expect("rebind triggers to shortcuts");
+        adapter
+            .handle_mut()
+            .note_pad_connected(11, "test-pad-11", None);
+        // Reset fires on the left trigger while running ...
+        let lt_press = GamepadEvent::Axis {
+            axis: GamepadAxis::LeftTrigger,
+            value: 1.0,
+        };
+        assert!(
+            adapter
+                .handle_mut()
+                .apply_gamepad_event(11, lt_press)
+                .is_some(),
+            "second action fires"
+        );
+        adapter.pause();
+        let lt_falling = GamepadEvent::Axis {
+            axis: GamepadAxis::LeftTrigger,
+            value: 0.937,
+        };
+        assert!(
+            adapter
+                .handle_mut()
+                .apply_gamepad_event(11, lt_falling)
+                .is_none(),
+            "second action stays silent across the pause transition"
+        );
+        let lt_release = GamepadEvent::Axis {
+            axis: GamepadAxis::LeftTrigger,
+            value: 0.488,
+        };
+        assert!(
+            adapter
+                .handle_mut()
+                .apply_gamepad_event(11, lt_release)
+                .is_none(),
+            "second-action release fires nothing"
+        );
+        adapter.resume();
+        let press = GamepadEvent::Axis {
+            axis: GamepadAxis::RightTrigger,
+            value: 1.0,
+        };
+        assert!(
+            adapter
+                .handle_mut()
+                .apply_gamepad_event(11, press)
+                .is_some(),
+            "full pull fires"
+        );
+        // The shortcut tail pauses through reconcile, exactly like the
+        // frontend route: the hold must survive the transition.
+        adapter.pause();
+        assert!(adapter.paused(), "pause engages");
+        let falling = GamepadEvent::Axis {
+            axis: GamepadAxis::RightTrigger,
+            value: 0.937,
+        };
+        assert!(
+            adapter
+                .handle_mut()
+                .apply_gamepad_event(11, falling)
+                .is_none(),
+            "falling sample stays silent across the pause transition"
+        );
+        let release = GamepadEvent::Axis {
+            axis: GamepadAxis::RightTrigger,
+            value: 0.488,
+        };
+        assert!(
+            adapter
+                .handle_mut()
+                .apply_gamepad_event(11, release)
+                .is_none(),
+            "release fires nothing"
+        );
+        adapter.resume();
     }
 
     #[test]

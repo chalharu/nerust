@@ -1,13 +1,13 @@
-use nerust_settings_core::model::input::{DEADZONE_MAX_PERCENT, DEADZONE_STEPS};
+use nerust_settings_core::model::input::DEADZONE_MAX_PERCENT;
 
 use super::{
-    dto::{ChoiceView, GamepadTabView, PadPortView},
+    dto::{GamepadTabView, PadPortView},
     editor::SettingsEditor,
     property::ReadOnlyObservableProperty,
 };
 
-/// Sub-view model for the per-pad gamepads screen: each
-/// connection-order pad carries its own deadzone plus its player port.
+/// Sub-view model for the per-pad gamepads screen: each device row
+/// carries its own deadzone plus its player port.
 /// Projected once per editor state, global like shortcuts (pads are not
 /// per-system, though their button overrides are).
 #[derive(Clone)]
@@ -30,38 +30,39 @@ impl GamepadViewModel {
         }
     }
 
-    /// Stick deadzone for one connection-order pad in percent, clamped
+    /// Stick deadzone for one device in percent, clamped
     /// to the schema range. Sticks vary per unit, so the deadzone rides
     /// the pad, never a global.
     pub fn set_deadzone(
         &self,
-        pad: usize,
+        device: &str,
         percent: u8,
     ) -> Result<(), super::editor::ViewModelError> {
-        self.update_pad(pad, |ports, pad| {
-            ports[pad].deadzone_percent = percent.min(DEADZONE_MAX_PERCENT);
+        self.update_pad(device, |ports, device| {
+            ports
+                .entry(device.to_string())
+                .or_default()
+                .deadzone_percent = percent.min(DEADZONE_MAX_PERCENT);
         })
     }
 
-    /// Port for one connection-order pad (`None` parks it). Assigning a
+    /// Port for one device (`None` parks it). Assigning a
     /// port clears the same port on every other pad (exclusive assign:
     /// one player, one pad), mirroring the Android radio semantics.
-    /// Pads past the table never reach here (their rows do not exist),
-    /// so the guard is defense against a tampered caller, not a normal path.
     pub fn set_pad_port(
         &self,
-        pad: usize,
+        device: &str,
         port: Option<usize>,
     ) -> Result<(), super::editor::ViewModelError> {
-        self.update_pad(pad, |ports, pad| {
+        self.update_pad(device, |ports, device| {
             if let Some(port) = port {
-                for (index, other) in ports.iter_mut().enumerate() {
-                    if index != pad && other.slot == Some(port) {
+                for (other_device, other) in ports.iter_mut() {
+                    if other_device != device && other.slot == Some(port) {
                         other.slot = None;
                     }
                 }
             }
-            ports[pad].slot = port;
+            ports.entry(device.to_string()).or_default().slot = port;
         })
     }
 
@@ -69,7 +70,14 @@ impl GamepadViewModel {
     /// Same exclusive-assign rule as [`Self::set_pad_port`], port-wide.
     pub fn clear_port(&self, port: usize) -> Result<(), super::editor::ViewModelError> {
         self.editor.transact(|state| {
-            for entry in state.draft_mut().shared.input.gamepad.pad_ports.iter_mut() {
+            for entry in state
+                .draft_mut()
+                .shared
+                .input
+                .gamepad
+                .pad_ports
+                .values_mut()
+            {
                 if entry.slot == Some(port) {
                     entry.slot = None;
                 }
@@ -78,38 +86,67 @@ impl GamepadViewModel {
         })
     }
 
-    /// Physical dpad enable for one pad: `false` parks the hat (sticks
+    /// Physical dpad enable for one device: `false` parks the hat (sticks
     /// still drive through their substitutes), `true` restores it.
     /// Same guard as the port setter.
     pub fn set_dpad_enabled(
         &self,
-        pad: usize,
+        device: &str,
         enabled: bool,
     ) -> Result<(), super::editor::ViewModelError> {
-        self.update_pad(pad, |ports, pad| {
-            ports[pad].dpad_enabled = enabled;
+        self.update_pad(device, |ports, device| {
+            ports.entry(device.to_string()).or_default().dpad_enabled = enabled;
         })
     }
 
-    /// One write to a pad's port state; open tables grow on demand so
-    /// a newly connected pad is configurable the moment its screen
-    /// exists. Both setters share the growth so neither duplicates it.
-    /// The closure sees the whole table plus its own index, so port
-    /// assignment can clear same-port rivals.
+    /// Stick enables for one device: `false` parks the stick neutral (no
+    /// axis, no substitutes), `true` restores it. Same guard as the port
+    /// setter.
+    pub fn set_left_stick_enabled(
+        &self,
+        device: &str,
+        enabled: bool,
+    ) -> Result<(), super::editor::ViewModelError> {
+        self.update_pad(device, |ports, device| {
+            ports
+                .entry(device.to_string())
+                .or_default()
+                .left_stick_enabled = enabled;
+        })
+    }
+
+    /// Right-stick twin of [`Self::set_left_stick_enabled`].
+    pub fn set_right_stick_enabled(
+        &self,
+        device: &str,
+        enabled: bool,
+    ) -> Result<(), super::editor::ViewModelError> {
+        self.update_pad(device, |ports, device| {
+            ports
+                .entry(device.to_string())
+                .or_default()
+                .right_stick_enabled = enabled;
+        })
+    }
+
+    /// One write to a device's port state; missing devices materialize
+    /// so a newly connected pad is configurable the moment its screen
+    /// exists. The closure sees the whole table plus its own device, so
+    /// port assignment can clear same-port rivals.
     fn update_pad(
         &self,
-        pad: usize,
-        update: impl FnOnce(&mut Vec<nerust_settings_core::model::input::PadPort>, usize),
+        device: &str,
+        update: impl FnOnce(
+            &mut std::collections::BTreeMap<String, nerust_settings_core::model::input::PadPort>,
+            &str,
+        ),
     ) -> Result<(), super::editor::ViewModelError> {
         self.editor.transact(|state| {
             let ports = &mut state.draft_mut().shared.input.gamepad.pad_ports;
-            if ports.len() <= pad {
-                ports.resize_with(
-                    pad + 1,
-                    nerust_settings_core::model::input::PadPort::default,
-                );
-            }
-            update(ports, pad);
+            ports
+                .entry(device.to_string())
+                .or_insert_with(nerust_settings_core::model::input::PadPort::default);
+            update(ports, device);
             Ok(())
         })
     }
@@ -118,22 +155,16 @@ impl GamepadViewModel {
 fn project_view(state: &super::EditorState) -> GamepadTabView {
     let gamepad = &state.draft.shared.input.gamepad;
     GamepadTabView {
-        deadzone_choices: DEADZONE_STEPS
+        pads: gamepad
+            .pad_ports
             .iter()
-            .map(|step| ChoiceView {
-                value: *step,
-                label: format!("{step}%"),
-            })
-            .collect(),
-        pads: (0..gamepad.pad_ports.len())
-            .map(|index| {
-                let port = &gamepad.pad_ports[index];
-                PadPortView {
-                    index,
-                    port: port.slot,
-                    deadzone: port.deadzone_percent,
-                    dpad_enabled: port.dpad_enabled,
-                }
+            .map(|(device, port)| PadPortView {
+                device: device.clone(),
+                port: port.slot,
+                deadzone: port.deadzone_percent,
+                dpad_enabled: port.dpad_enabled,
+                left_stick_enabled: port.left_stick_enabled,
+                right_stick_enabled: port.right_stick_enabled,
             })
             .collect(),
     }
@@ -141,56 +172,110 @@ fn project_view(state: &super::EditorState) -> GamepadTabView {
 
 #[cfg(test)]
 mod tests {
-    use crate::settings::test_support::test_vm;
+    use std::{rc::Rc, sync::Arc};
+
+    use nerust_settings_core::model::snapshot::SettingsSnapshot;
+    use nerust_settings_core::model::{
+        app_state::DesktopAppState, local::HostBackendLocalSettings, shared::DesktopSharedSettings,
+    };
+
+    use super::GamepadViewModel;
+    use crate::settings::catalog::FactoryCatalog;
+    use crate::settings::editor::SettingsEditor;
+    use crate::settings::test_factory::{TestCoreFactory, TestInputFactory};
+
+    fn gamepad_vm() -> GamepadViewModel {
+        let snapshot = SettingsSnapshot {
+            shared: DesktopSharedSettings::default(),
+            local: HostBackendLocalSettings::default(),
+            app_state: DesktopAppState::default(),
+        };
+        let factory: Arc<dyn nerust_system_traits::factory::CoreFactory> =
+            Arc::new(TestCoreFactory(TestInputFactory::new()));
+        let catalog = FactoryCatalog::new(vec![factory]).unwrap();
+        let editor = SettingsEditor::new(
+            snapshot,
+            catalog,
+            Arc::new([]),
+            Rc::new(crate::settings::editor::NoopStoragePathValidator),
+            |_| crate::settings::ValidationState { issues: vec![] },
+            nerust_settings_core::model::language::AppLanguage::English,
+        );
+        let vm = GamepadViewModel::new(&editor);
+        editor.projections().seal();
+        vm
+    }
+
+    fn port(vm: &GamepadViewModel, device: &str) -> Option<usize> {
+        vm.view
+            .get()
+            .pads
+            .iter()
+            .find(|row| row.device == device)
+            .and_then(|row| row.port)
+    }
+
+    fn deadzone(vm: &GamepadViewModel, device: &str) -> u8 {
+        vm.view
+            .get()
+            .pads
+            .iter()
+            .find(|row| row.device == device)
+            .map(|row| row.deadzone)
+            .unwrap()
+    }
 
     #[test]
     fn gamepads_project_defaults_and_accept_edits() {
-        use nerust_settings_core::model::input::DEFAULT_DEADZONE_PERCENT;
-        let vm = test_vm();
-        let view = vm.gamepads.view.get();
-        assert_eq!(
-            view.pads.len(),
-            nerust_settings_core::model::input::GamepadSettings::default()
-                .pad_ports
-                .len()
+        let vm = gamepad_vm();
+        assert!(
+            vm.view.get().pads.is_empty(),
+            "no rows until a device is configured"
         );
-        assert_eq!(view.pads[0].deadzone, DEFAULT_DEADZONE_PERCENT);
-        assert_eq!(view.pads[0].port, Some(0));
-        assert_eq!(view.pads[2].port, None);
-        vm.gamepads.set_deadzone(0, 25).unwrap();
-        assert_eq!(vm.gamepads.view.get().pads[0].deadzone, 25);
-        vm.gamepads.set_deadzone(0, 200).unwrap();
-        assert_eq!(vm.gamepads.view.get().pads[0].deadzone, 90);
+        vm.set_deadzone("pad-a", 25).unwrap();
+        assert_eq!(deadzone(&vm, "pad-a"), 25);
+        vm.set_deadzone("pad-a", 200).unwrap();
+        assert_eq!(deadzone(&vm, "pad-a"), 90);
         // Pads tune independently.
-        vm.gamepads.set_deadzone(1, 10).unwrap();
-        assert_eq!(vm.gamepads.view.get().pads[1].deadzone, 10);
-        assert_eq!(vm.gamepads.view.get().pads[0].deadzone, 90);
-        vm.gamepads.set_pad_port(2, Some(1)).unwrap();
-        assert_eq!(vm.gamepads.view.get().pads[2].port, Some(1));
-        // Open tables: addressing a new pad grows the settings instead of
-        // erroring, so a fifth pad is configurable the moment it appears.
-        vm.gamepads.set_pad_port(9, Some(0)).unwrap();
-        assert_eq!(vm.gamepads.view.get().pads.len(), 10);
-        assert_eq!(vm.gamepads.view.get().pads[9].port, Some(0));
-        vm.gamepads.set_deadzone(9, 10).unwrap();
-        assert_eq!(vm.gamepads.view.get().pads[9].deadzone, 10);
+        vm.set_deadzone("pad-b", 10).unwrap();
+        assert_eq!(deadzone(&vm, "pad-b"), 10);
+        assert_eq!(deadzone(&vm, "pad-a"), 90);
+        vm.set_pad_port("pad-a", Some(1)).unwrap();
+        assert_eq!(port(&vm, "pad-a"), Some(1));
+        // Unknown devices materialize instead of erroring, so a new pad
+        // is configurable the moment it appears.
+        vm.set_pad_port("pad-far", Some(0)).unwrap();
+        assert_eq!(port(&vm, "pad-far"), Some(0));
+        vm.set_deadzone("pad-far", 10).unwrap();
+        assert_eq!(deadzone(&vm, "pad-far"), 10);
     }
 
     #[test]
     fn set_pad_port_clears_same_port_rivals() {
-        let vm = test_vm();
-        // Default fixture parks pads 0 and 1 on players 1 and 2.
-        assert_eq!(vm.gamepads.view.get().pads[0].port, Some(0));
-        assert_eq!(vm.gamepads.view.get().pads[1].port, Some(1));
-        // Taking player 1 with pad 1 parks pad 0: one player, one pad.
-        vm.gamepads.set_pad_port(1, Some(0)).unwrap();
-        let view = vm.gamepads.view.get();
-        assert_eq!(view.pads[1].port, Some(0));
-        assert_eq!(view.pads[0].port, None);
+        let vm = gamepad_vm();
+        vm.set_pad_port("pad-a", Some(0)).unwrap();
+        vm.set_pad_port("pad-b", Some(1)).unwrap();
+        // Taking player 1 with pad B parks pad A: one player, one pad.
+        vm.set_pad_port("pad-b", Some(0)).unwrap();
+        let view = vm.view.get();
+        let port = |device: &str| {
+            view.pads
+                .iter()
+                .find(|row| row.device == device)
+                .and_then(|row| row.port)
+        };
+        assert_eq!(port("pad-b"), Some(0));
+        assert_eq!(port("pad-a"), None);
         // Parking never clears rivals.
-        vm.gamepads.set_pad_port(1, None).unwrap();
-        let view = vm.gamepads.view.get();
-        assert_eq!(view.pads[1].port, None);
-        assert_eq!(view.pads[0].port, None);
+        vm.set_pad_port("pad-b", None).unwrap();
+        let view = vm.view.get();
+        let port = |device: &str| {
+            view.pads
+                .iter()
+                .find(|row| row.device == device)
+                .and_then(|row| row.port)
+        };
+        assert_eq!(port("pad-b"), None);
+        assert_eq!(port("pad-a"), None);
     }
 }

@@ -1,11 +1,11 @@
 use std::{rc::Rc, sync::Arc};
 
 use nerust_core_traits::identity::SystemId;
-use nerust_input_traits::{AttachmentId, ControllerProfile, SlotInfo, StandardButton};
+use nerust_input_traits::{AttachmentId, ControllerProfile, PadLayout, SlotInfo, StandardButton};
 use nerust_settings_core::{
     bindings::descriptors::KeyboardBindingDescriptor,
     bindings::{conflicting_keys, descriptors::keyboard_binding_sections},
-    editor::{CaptureTarget, current_binding_key, current_pad_binding, current_pad_game_binding},
+    editor::{CaptureTarget, current_binding_key, current_pad_game_binding},
     i18n::{I18n, UiText},
     input::clear_multi_port_conflicts,
 };
@@ -114,21 +114,27 @@ impl InputSettingsViewModel {
     pub fn pad_row_values(
         &self,
         requests: &[(CaptureTarget, Option<StandardButton>)],
+        layout: PadLayout,
     ) -> Vec<BindingValueView> {
         let current = self.editor.current();
         let i18n = super::state::display_i18n(&current);
         requests
             .iter()
-            .map(|(target, default)| pad_binding_value(&current, target, *default, i18n))
+            .map(|(target, default)| pad_binding_value(&current, target, *default, i18n, layout))
             .collect()
     }
 
-    /// One machine's pad mapping section for one pad, resolved in a
+    /// One machine's pad mapping section for one device, resolved in a
     /// single pass under one editor borrow: rows scoped to the pad's
     /// own player (unassigned pads map nothing — `None` keeps the
     /// machine off the block). The physical hat stays fixed (its switch
     /// lives with the pad settings), so dpad rows never render here.
-    pub fn pad_sections(&self, pad: usize, slot: Option<usize>) -> Option<BindingSectionView> {
+    pub fn pad_sections(
+        &self,
+        device: &str,
+        slot: Option<usize>,
+        layout: PadLayout,
+    ) -> Option<BindingSectionView> {
         let slot = slot?;
         let view = self.view.get();
         let current = self.editor.current();
@@ -156,11 +162,12 @@ impl InputSettingsViewModel {
             }
             let target = CaptureTarget::PadBinding {
                 system: view.system_id.clone_box(),
-                pad,
+                pad: device.to_string(),
                 attachment: attachment.to_string(),
                 control: control.to_string(),
             };
-            let text = match pad_binding_value(&current, &target, binding.pad_default, i18n) {
+            let text = match pad_binding_value(&current, &target, binding.pad_default, i18n, layout)
+            {
                 BindingValueView::Unbound(label)
                 | BindingValueView::Bound(label)
                 | BindingValueView::Capturing(label) => label,
@@ -174,10 +181,15 @@ impl InputSettingsViewModel {
             });
         }
         drop(current);
-        (!rows.is_empty()).then(|| BindingSectionView {
-            label: view.label.clone(),
-            rows,
-        })
+        // The section lives inside its machine's tab, so the subtitle names
+        // the player this pad drives instead of repeating the system name
+        // the tab title already shows.
+        let label = match slot {
+            0 => i18n.text(UiText::PlayerOne).to_string(),
+            1 => i18n.text(UiText::PlayerTwo).to_string(),
+            _ => view.label.clone(),
+        };
+        (!rows.is_empty()).then(|| BindingSectionView { label, rows })
     }
 
     pub fn set_controller_slot(
@@ -267,26 +279,15 @@ pub(super) fn binding_value(
     i18n: I18n,
 ) -> BindingValueView {
     if state.capture_target.as_ref() == Some(target) {
+        // Shortcut rows take keys only now (pad buttons live on per-pad
+        // rows); game rows only ever take keys.
         BindingValueView::Capturing(i18n.text(UiText::CapturePrompt))
     } else {
-        // Shortcut rows show both columns (`Space / Guide` means either
-        // triggers, not both together); a lone pad shows its own cap.
         // Game rows never carry pads (`current_pad_binding` is `None`
-        // for them by construction).
-        let pad = current_pad_binding(&state.draft, target);
-        match (
-            current_binding_key(&state.draft, target).map(|key| key.label()),
-            pad,
-        ) {
-            (Some(key), Some(pad)) => BindingValueView::Bound(format!(
-                "{key} / {}",
-                nerust_settings_core::labels::pad_button_label(i18n, pad)
-            )),
-            (Some(key), None) => BindingValueView::Bound(key.to_string()),
-            (None, Some(pad)) => {
-                BindingValueView::Bound(nerust_settings_core::labels::pad_button_label(i18n, pad))
-            }
-            (None, None) => BindingValueView::Unbound(i18n.text(UiText::Unbound)),
+        // for them by construction); shortcut rows show the key.
+        match current_binding_key(&state.draft, target).map(|key| key.label()) {
+            Some(key) => BindingValueView::Bound(key.to_string()),
+            None => BindingValueView::Unbound(i18n.text(UiText::Unbound)),
         }
     }
 }
@@ -299,13 +300,14 @@ pub fn pad_binding_value(
     target: &CaptureTarget,
     default: Option<StandardButton>,
     i18n: I18n,
+    layout: PadLayout,
 ) -> BindingValueView {
     if state.capture_target.as_ref() == Some(target) {
-        BindingValueView::Capturing(i18n.text(UiText::CapturePrompt))
+        BindingValueView::Capturing(i18n.text(UiText::CapturePromptPad))
     } else {
         match current_pad_game_binding(&state.draft, target).or(default) {
             Some(button) => BindingValueView::Bound(
-                nerust_settings_core::labels::pad_button_label(i18n, button),
+                nerust_settings_core::labels::pad_cap(button, layout).to_string(),
             ),
             None => BindingValueView::Unbound(i18n.text(UiText::Unbound)),
         }
@@ -437,6 +439,24 @@ fn project_view(state: &EditorState, factory: &dyn CoreFactory) -> InputTabView 
         .unwrap_or_else(|| Rc::new(build_topology(&assignments, slots_descs)));
     let sections = project_binding_sections(state, system_id.as_ref(), &topology, &assignments);
 
+    // Fingerprint pad overrides so pad writes change the projected
+    // value and mapping rows refresh.
+    let pad_fingerprint = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        if let Some(settings) = state.draft.shared.input.systems.get(system_id.as_ref()) {
+            for (device, entries) in settings.pad_bindings.iter() {
+                device.hash(&mut hasher);
+                for entry in entries {
+                    entry.attachment.as_str().hash(&mut hasher);
+                    entry.control.as_str().hash(&mut hasher);
+                    (entry.button as u8).hash(&mut hasher);
+                }
+            }
+        }
+        hasher.finish()
+    };
+
     // Build conflict messages — prefer cached result from validator
     let conflicts: Vec<InputConflictView> = state
         .conflicts_cache
@@ -456,6 +476,7 @@ fn project_view(state: &EditorState, factory: &dyn CoreFactory) -> InputTabView 
         slots,
         sections,
         conflicts,
+        pad_fingerprint,
     }
 }
 

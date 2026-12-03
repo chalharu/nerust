@@ -168,12 +168,14 @@ pub(crate) struct KeyboardInfo {
 
 /// One gamepad the Auto overlay gate counts (Kotlin `InputDevice`,
 /// same rule as the runtime gate). Member is the stable port-set id
-/// (`pad:<descriptor>`); name is the OS display string. Display-only
-/// device truth, never persisted.
+/// (`pad:<descriptor>`); name is the OS display string; vendor is the
+/// USB vendor id when the OS reports one.
+/// Display-only device truth, never persisted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct GamepadInfo {
     pub member: String,
     pub name: String,
+    pub vendor_id: Option<u16>,
 }
 
 /// Bare descriptor behind a `pad:` member id (or the raw descriptor).
@@ -212,8 +214,8 @@ pub(super) fn player_label(index: usize, i18n: I18n) -> String {
 
 /// Stable row-key fragment for one capture target: shortcuts by action,
 /// bindings and overrides by attachment/control (overrides prefix the
-/// 1-based pad). Shortcuts return above, so both accessors hold here.
-/// Action names use the serialized (snake_case) form, never `Debug`,
+/// device descriptor). Shortcuts return above, so both accessors hold
+/// here. Action names use the serialized (snake_case) form, never `Debug`,
 /// so row keys stay stable across refactors.
 pub(super) fn target_row_key(target: &CaptureTarget) -> String {
     if let Some(action) = target.action() {
@@ -235,44 +237,34 @@ pub(super) fn target_row_key(target: &CaptureTarget) -> String {
         target.control().unwrap_or_default(),
     );
     match target.pad() {
-        Some(pad) => format!("pad{}.{attachment}.{control}", pad + 1),
+        Some(device) => format!("pad.{device}.{attachment}.{control}"),
         None => format!("{attachment}.{control}"),
     }
 }
 
-/// Stable settings rank for one pad member: position in the vault
-/// order mirror (first-seen descriptor order), which the session uses as
-/// the settings index. Live-list positions skew after any disconnect
-/// cycle, so screens, radios, and capture all resolve through this —
-/// never through the live list position.
-pub(crate) fn rank_for_member(pad_order: &[String], member: &str) -> Option<usize> {
-    let bare = bare_member(member);
-    pad_order.iter().position(|known| known == bare)
-}
-
-/// Live info for one stable rank: the mirror names the pad, the scan
-/// says whether it is connected right now. `None` is a stale rank
-/// (disconnected pad whose settings restore on reconnect) or a rank
-/// past the scan, never an error.
-pub(crate) fn live_for_rank<'a>(
+/// Live info for one device descriptor: the scan says whether it is
+/// connected right now. `None` is a stale device (disconnected pad whose
+/// settings restore on reconnect), never an error.
+pub(crate) fn live_for_device<'a>(
     gamepads: &'a [GamepadInfo],
-    pad_order: &[String],
-    rank: usize,
+    device: &str,
 ) -> Option<&'a GamepadInfo> {
-    let bare = pad_order.get(rank)?;
     gamepads
         .iter()
-        .find(|info| bare_member(&info.member) == *bare)
+        .find(|info| bare_member(&info.member) == device)
 }
 
 /// Stable session order for the display list: vault order follows the
-/// session first-seen mirror (refreshed on every connect event), so Pad N
-/// names session pad N even after a disconnect/reconnect cycle compacts
-/// the scan. Linear scan: at most a handful of pads, no map needed.
+/// session first-seen mirror (refreshed on every connect event), so pads
+/// keep their display slots even after a disconnect/reconnect cycle
+/// compacts the scan. Linear scan: at most a handful of pads, no map needed.
 pub(crate) fn sort_gamepads_by_order(gamepads: &mut [GamepadInfo], pad_order: &[String]) {
     gamepads.sort_by_key(|info| {
         let bare = bare_member(&info.member);
-        rank_for_member(pad_order, bare).unwrap_or(usize::MAX)
+        pad_order
+            .iter()
+            .position(|known| known == bare)
+            .unwrap_or(usize::MAX)
     });
 }
 
@@ -479,7 +471,7 @@ pub(super) struct WireTarget {
     #[serde(default)]
     pub control: Option<String>,
     #[serde(default)]
-    pub pad: Option<usize>,
+    pub pad: Option<String>,
 }
 
 /// Opaque capture target: newline-free JSON the key must not parse.
@@ -488,7 +480,13 @@ pub(super) struct WireTarget {
 /// decodes the row string once per command.
 pub(super) fn encode_target(target: &CaptureTarget) -> String {
     if let Some(action) = target.action() {
-        return serde_json::json!({"action": action}).to_string();
+        let mut value = serde_json::json!({"action": action});
+        // Per-pad shortcut rows name their pad; the global keyboard row
+        // leaves it out.
+        if let Some(pad) = target.pad() {
+            value["pad"] = pad.into();
+        }
+        return value.to_string();
     }
     // Bindings and overrides share the shape; overrides add the pad.
     let mut value = serde_json::json!({

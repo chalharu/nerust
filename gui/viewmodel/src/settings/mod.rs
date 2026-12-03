@@ -17,6 +17,8 @@ mod shortcuts;
 pub(crate) mod state;
 mod system;
 #[cfg(test)]
+pub(crate) mod test_factory;
+#[cfg(test)]
 pub(crate) mod test_support;
 mod topology_adapter;
 mod validation;

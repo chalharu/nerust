@@ -143,6 +143,10 @@ pub struct InputTabView {
     /// Per-machine binding sections (controller attachments).
     pub sections: Vec<BindingSectionView>,
     pub conflicts: Vec<InputConflictView>,
+    /// Fingerprint of the per-pad overrides for this machine. Pad writes
+    /// do not touch keyboard sections, so without this the projected view
+    /// compares equal and mapping rows never rebuild.
+    pub pad_fingerprint: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,25 +196,25 @@ pub struct InputConflictView {
 
 // ── Gamepads ─────────────────────────────────────────────────────────
 
-/// Per-pad gamepads screen: each connection-order pad carries its own
-/// deadzone, D-pad switch, and player port. Steps stay tab-level
-/// (identical for every pad); values ride the pad rows. Row labels and
-/// port options are built by the frontend (the only reader), so the
-/// view carries no per-pad strings.
+/// Per-pad gamepads screen: one row per device row in the draft.
+/// Values ride the pad rows. Row labels and port options are built by
+/// the frontend (the only reader), so the view carries no per-pad strings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GamepadTabView {
-    pub deadzone_choices: Vec<ChoiceView<u8>>,
     pub pads: Vec<PadPortView>,
 }
 
-/// One connection-order pad: player port, its own stick deadzone, and
-/// the physical D-pad switch.
+/// One device's pad row: player port, its own stick deadzone, and
+/// the physical D-pad switch. Keyed by device descriptor, never by
+/// position: rows follow the physical pad.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PadPortView {
-    pub index: usize,
+    pub device: String,
     pub port: Option<usize>,
     pub deadzone: u8,
     pub dpad_enabled: bool,
+    pub left_stick_enabled: bool,
+    pub right_stick_enabled: bool,
 }
 
 // ── Rumble & Motion ────────────────────────────────────────────────

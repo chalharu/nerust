@@ -12,6 +12,7 @@ use nerust_settings_core::{
     model::language::AppLanguage,
 };
 use nerust_system_traits::factory::CoreFactory;
+use std::collections::BTreeMap;
 
 use nerust_gba_factory::GbaFactory;
 use nerust_gba_settings::GbaSettings;
@@ -782,6 +783,7 @@ fn gamepad_alone_reopens_capture() {
     let gamepads = vec![GamepadInfo {
         member: "pad:desc-1".to_string(),
         name: "Pad".to_string(),
+        vendor_id: None,
     }];
     let (_snapshot, payload) = with_test_deps(|| {
         let snapshot = default_snapshot();
@@ -1181,6 +1183,7 @@ fn test_gamepads() -> Vec<GamepadInfo> {
     vec![GamepadInfo {
         member: "pad:wireless-1".to_string(),
         name: "Wireless Controller".to_string(),
+        vendor_id: None,
     }]
 }
 
@@ -1563,7 +1566,7 @@ fn covered_slot_disables_concrete_controllers() {
 }
 
 #[test]
-fn pad_capture_lands_on_shortcut_rows() {
+fn pad_capture_lands_on_own_shortcut_pad_column() {
     use nerust_input_traits::StandardButton;
     let (mut snapshot, _) = test_payload();
     // Production seeds shortcut rows at load; the payload fixture skips
@@ -1571,58 +1574,35 @@ fn pad_capture_lands_on_shortcut_rows() {
     nerust_settings_core::model::input::ensure_default_shortcuts(
         &mut snapshot.shared.input.shortcuts,
     );
+    let pads = two_pads();
+    let order = order_of(&pads);
     let mut capture: CaptureSlot = None;
-    // Any shortcut capture row: pads only land on shortcuts.
-    let target_key = with_test_deps(|| {
-        let vm = build_vm(
-            &snapshot,
-            &test_deps(),
-            sys_display(AppLanguage::SystemDefault),
-        )
-        .expect("vm builds");
-        let keyboards = test_keyboards();
-        let truth = Projection {
-            keyboards: &keyboards,
-            touch_capable: true,
-            gamepads: &[],
-            pad_order: &[],
-            i18n: sys_display(AppLanguage::SystemDefault),
-        };
-        let sections = build_sections(&vm, &snapshot, truth);
-        let shortcuts = sections
-            .iter()
-            .find(|section| section.id == "controls.shortcuts")
-            .expect("shortcuts screen exists");
-        shortcuts
-            .rows
-            .iter()
-            .find(|row| row.kind == RowKind::Capture)
-            .map(|row| row.key.clone())
-            .expect("shortcut capture row exists")
-    });
-    let started = apply(
+    // Pad 0's Reset row: Reset ships with no pad binding, so the landing
+    // is observable (unlike TogglePause, pre-seeded with Guide).
+    let target_key = "controls.shortcut.reset.pad.a".to_string();
+    let started = run_with_pads(
         &mut snapshot,
+        &pads,
         &mut capture,
-        &mut test_keyboards(),
         &target_key,
         WireOp::StartCapture,
         0,
         0,
     );
     assert!(started.capture.is_some(), "shortcut capture pending");
-    // BUTTON_MODE (110) captures Guide into the pad column.
+    // BUTTON_MODE (110) captures Guide into pad 0's column only.
     let (_, consumed) = with_test_deps(|| {
         apply_hardware_key(
             110,
-            None,
+            Some("a"),
             true,
             &mut snapshot,
             &mut capture,
             Projection {
                 keyboards: &test_keyboards(),
                 touch_capable: true,
-                gamepads: &[],
-                pad_order: &[],
+                gamepads: &pads,
+                pad_order: &order,
                 i18n: sys_display(AppLanguage::SystemDefault),
             },
         )
@@ -1630,16 +1610,50 @@ fn pad_capture_lands_on_shortcut_rows() {
     });
     assert!(consumed, "pad press is consumed");
     assert!(capture.is_none(), "capture closes after one pad");
-    assert!(
-        snapshot
-            .shared
-            .input
-            .shortcuts
-            .keyboard
-            .iter()
-            .any(|binding| binding.pad == Some(StandardButton::Guide)),
-        "Guide landed in a shortcut pad column"
+    let reset = snapshot
+        .shared
+        .input
+        .shortcuts
+        .keyboard
+        .iter()
+        .find(|binding| binding.action == nerust_settings_core::model::input::ShortcutAction::Reset)
+        .expect("reset row exists");
+    assert_eq!(
+        reset.pads,
+        BTreeMap::from([("a".to_string(), StandardButton::Guide)]),
+        "Guide landed in pad a's shortcut column"
     );
+    // Pad 1's press on the same row leaves the capture pending instead
+    // of cross-capturing.
+    let started = run_with_pads(
+        &mut snapshot,
+        &pads,
+        &mut capture,
+        &target_key,
+        WireOp::StartCapture,
+        0,
+        0,
+    );
+    assert!(started.capture.is_some(), "capture pending again");
+    let (_, consumed) = with_test_deps(|| {
+        apply_hardware_key(
+            110,
+            Some("b"),
+            true,
+            &mut snapshot,
+            &mut capture,
+            Projection {
+                keyboards: &test_keyboards(),
+                touch_capable: true,
+                gamepads: &pads,
+                pad_order: &order,
+                i18n: sys_display(AppLanguage::SystemDefault),
+            },
+        )
+        .expect("other pad probes")
+    });
+    assert!(!consumed, "other pad's press is not consumed");
+    assert!(capture.is_some(), "capture stays pending");
 }
 
 #[test]
@@ -1754,7 +1768,7 @@ fn shortcut_truth<'a>(keyboards: &'a [KeyboardInfo]) -> Projection<'a> {
 }
 
 #[test]
-fn capture_button_lands_on_shortcut_rows() {
+fn capture_button_lands_on_own_shortcut_pad_column() {
     use nerust_input_traits::StandardButton;
     let (mut snapshot, _) = test_payload();
     // Production seeds shortcut rows at load; the payload fixture skips
@@ -1762,12 +1776,14 @@ fn capture_button_lands_on_shortcut_rows() {
     nerust_settings_core::model::input::ensure_default_shortcuts(
         &mut snapshot.shared.input.shortcuts,
     );
+    let pads = two_pads();
+    let order = order_of(&pads);
     let mut capture: CaptureSlot = None;
-    let target_key = first_shortcut_capture_key(&snapshot);
-    let started = apply(
+    let target_key = "controls.shortcut.reset.pad.a".to_string();
+    let started = run_with_pads(
         &mut snapshot,
+        &pads,
         &mut capture,
-        &mut test_keyboards(),
         &target_key,
         WireOp::StartCapture,
         0,
@@ -1775,45 +1791,55 @@ fn capture_button_lands_on_shortcut_rows() {
     );
     assert!(started.capture.is_some(), "shortcut capture pending");
     // KEYCODE_BUTTON_C (98): Switch capture, Xbox share, PS create.
-    let keyboards = test_keyboards();
     let (_, consumed) = with_test_deps(|| {
         apply_hardware_key(
             98,
-            None,
+            Some("a"),
             true,
             &mut snapshot,
             &mut capture,
-            shortcut_truth(&keyboards),
+            Projection {
+                keyboards: &test_keyboards(),
+                touch_capable: true,
+                gamepads: &pads,
+                pad_order: &order,
+                i18n: sys_display(AppLanguage::SystemDefault),
+            },
         )
         .expect("capture button applies")
     });
     assert!(consumed, "capture button press is consumed");
     assert!(capture.is_none(), "capture closes after one press");
-    assert!(
-        snapshot
-            .shared
-            .input
-            .shortcuts
-            .keyboard
-            .iter()
-            .any(|binding| binding.pad == Some(StandardButton::Capture)),
-        "Capture landed in a shortcut pad column"
+    let reset = snapshot
+        .shared
+        .input
+        .shortcuts
+        .keyboard
+        .iter()
+        .find(|binding| binding.action == nerust_settings_core::model::input::ShortcutAction::Reset)
+        .expect("reset row exists");
+    assert_eq!(
+        reset.pads,
+        BTreeMap::from([("a".to_string(), StandardButton::Capture)]),
+        "Capture landed in pad a's shortcut column"
     );
 }
 
 #[test]
-fn analog_trigger_motion_lands_on_shortcut_rows() {
+fn analog_trigger_motion_lands_on_own_shortcut_pad_column() {
     use nerust_input_traits::StandardButton;
     let (mut snapshot, _) = test_payload();
     nerust_settings_core::model::input::ensure_default_shortcuts(
         &mut snapshot.shared.input.shortcuts,
     );
+    let pads = two_pads();
+    let order = order_of(&pads);
     let mut capture: CaptureSlot = None;
-    let target_key = first_shortcut_capture_key(&snapshot);
-    let started = apply(
+    let target_key = "controls.shortcut.reset.pad.a".to_string();
+    let started = run_with_pads(
         &mut snapshot,
+        &pads,
         &mut capture,
-        &mut test_keyboards(),
         &target_key,
         WireOp::StartCapture,
         0,
@@ -1821,29 +1847,37 @@ fn analog_trigger_motion_lands_on_shortcut_rows() {
     );
     assert!(started.capture.is_some(), "shortcut capture pending");
     // No key event: the analog-only ZL rides `AXIS_LTRIGGER` alone.
-    let keyboards = test_keyboards();
     let (_, consumed) = with_test_deps(|| {
         apply_motion_capture(
             0.8,
             0.0,
-            None,
+            Some("a"),
             &mut snapshot,
             &mut capture,
-            shortcut_truth(&keyboards),
+            Projection {
+                keyboards: &test_keyboards(),
+                touch_capable: true,
+                gamepads: &pads,
+                pad_order: &order,
+                i18n: sys_display(AppLanguage::SystemDefault),
+            },
         )
         .expect("motion capture applies")
     });
     assert!(consumed, "trigger motion is consumed");
     assert!(capture.is_none(), "capture closes after one squeeze");
-    assert!(
-        snapshot
-            .shared
-            .input
-            .shortcuts
-            .keyboard
-            .iter()
-            .any(|binding| binding.pad == Some(StandardButton::LeftTrigger)),
-        "LeftTrigger landed in a shortcut pad column"
+    let reset = snapshot
+        .shared
+        .input
+        .shortcuts
+        .keyboard
+        .iter()
+        .find(|binding| binding.action == nerust_settings_core::model::input::ShortcutAction::Reset)
+        .expect("reset row exists");
+    assert_eq!(
+        reset.pads,
+        BTreeMap::from([("a".to_string(), StandardButton::LeftTrigger)]),
+        "LeftTrigger landed in pad a's shortcut column"
     );
 }
 
@@ -1937,31 +1971,37 @@ fn analog_trigger_motion_ignores_noise_and_game_rows() {
             .shortcuts
             .keyboard
             .iter()
-            .all(|binding| binding.pad != Some(StandardButton::LeftTrigger)),
+            .all(|binding| {
+                binding
+                    .pads
+                    .values()
+                    .all(|button| *button != StandardButton::LeftTrigger)
+            }),
         "no trigger leaked into shortcuts from a game row"
     );
 }
 
 #[test]
-fn per_pad_motion_capture_respects_rank_gate() {
+fn per_pad_motion_capture_respects_device_gate() {
     use nerust_input_traits::StandardButton;
     let (mut snapshot, _) = test_payload();
+    assign_pad_a(&mut snapshot);
     let pads = two_pads();
     let payload = pad_payload(&snapshot, &pads);
     let key = payload
         .sections
         .iter()
-        .find(|section| section.id == "pad.1")
-        .expect("pad.1 screen exists")
+        .find(|section| section.id == "pad.a")
+        .expect("pad.a screen exists")
         .rows
         .iter()
         .find(|row| row.kind == RowKind::Capture)
         .map(|row| row.key.clone())
-        .expect("pad.1 lists mapping rows");
+        .expect("pad.a lists mapping rows");
     let mut capture: CaptureSlot = None;
     set_with_pads_capture(&mut snapshot, &pads, &mut capture, &key);
-    // Another pad's squeeze never lands here: the rank gate holds for
-    // motion exactly like keys.
+    // Another pad's squeeze never lands here: the device gate holds
+    // for motion exactly like keys.
     let (_, consumed) = with_test_deps(|| {
         apply_motion_capture(
             0.0,
@@ -2006,9 +2046,10 @@ fn per_pad_motion_capture_respects_rank_gate() {
             .input
             .systems
             .values()
-            .flat_map(|settings| settings.pad_bindings[0].iter())
+            .flat_map(|settings| settings.pad_bindings.values())
+            .flat_map(|entries| entries.iter())
             .any(|binding| binding.button == StandardButton::RightTrigger),
-        "RightTrigger override lands on rank 0"
+        "RightTrigger override lands on pad a's row"
     );
 }
 
@@ -2208,7 +2249,7 @@ fn empty_slots_surface_live_issues() {
             sys_display(AppLanguage::SystemDefault),
         )
         .expect("vm builds");
-        draft_issues(&vm, sys_display(AppLanguage::SystemDefault))
+        draft_issues(&vm, sys_display(AppLanguage::SystemDefault), &[])
     });
     assert!(
         probed.iter().any(|issue| issue.contains("controller")),
@@ -2218,7 +2259,7 @@ fn empty_slots_surface_live_issues() {
     let japanese = with_test_deps(|| {
         let vm = build_vm(&snapshot, &test_deps(), sys_display(AppLanguage::Japanese))
             .expect("vm builds");
-        draft_issues(&vm, sys_display(AppLanguage::Japanese))
+        draft_issues(&vm, sys_display(AppLanguage::Japanese), &[])
     });
     assert!(
         japanese
@@ -2429,42 +2470,55 @@ fn pad_screen_sets_deadzone_triggers_and_resets() {
         GamepadInfo {
             member: "pad:a".to_string(),
             name: "Pad A".to_string(),
+            vendor_id: Some(0x057E),
         },
         GamepadInfo {
             member: "pad:b".to_string(),
             name: "Pad B".to_string(),
+            vendor_id: Some(0x057E),
         },
         GamepadInfo {
             member: "pad:c".to_string(),
             name: "Pad C".to_string(),
+            vendor_id: Some(0x057E),
         },
     ];
-    // Per-pad deadzone starts at the default.
+    // Per-pad deadzone starts at the default (the row reads the
+    // default until a write materializes it).
+    let next = set_with_pads(&mut snapshot, &pads, "pad.a.deadzone", 0, 25);
     assert_eq!(
-        snapshot.shared.input.gamepad.pad_ports[0].deadzone_percent,
-        DEFAULT_DEADZONE_PERCENT
-    );
-    let next = set_with_pads(&mut snapshot, &pads, "pad.1.deadzone", 0, 25);
-    assert_eq!(
-        snapshot.shared.input.gamepad.pad_ports[0].deadzone_percent,
+        snapshot.shared.input.gamepad.pad_ports["a"].deadzone_percent,
         25
     );
-    assert_eq!(row(&next, "pad.1.deadzone").number, 25);
-    // Pad 2 tunes independently.
-    assert_eq!(
-        snapshot.shared.input.gamepad.pad_ports[1].deadzone_percent,
-        DEFAULT_DEADZONE_PERCENT
-    );
-    // Stick/trigger routing is automatic now: no toggles on the pad
-    // screen, only the manual hat switch (defaults on).
-    assert!(snapshot.shared.input.gamepad.pad_ports[0].dpad_enabled);
-    let dpad = set_with_pads(&mut snapshot, &pads, "pad.1.dpad", 0, 0);
-    assert!(!snapshot.shared.input.gamepad.pad_ports[0].dpad_enabled);
-    assert_eq!(row(&dpad, "pad.1.dpad").selected, 0);
+    assert_eq!(row(&next, "pad.a.deadzone").number, 25);
+    // Pad b tunes independently.
+    snapshot
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .entry("b".to_string())
+        .or_default()
+        .deadzone_percent = 15;
+    // Stick/hat switches are manual per device (routing stays
+    // automatic): all three default on.
+    assert!(snapshot.shared.input.gamepad.pad_ports["a"].dpad_enabled);
+    let dpad = set_with_pads(&mut snapshot, &pads, "pad.a.dpad", 0, 0);
+    assert!(!snapshot.shared.input.gamepad.pad_ports["a"].dpad_enabled);
+    assert_eq!(row(&dpad, "pad.a.dpad").selected, 0);
+    assert!(snapshot.shared.input.gamepad.pad_ports["a"].left_stick_enabled);
+    let left = set_with_pads(&mut snapshot, &pads, "pad.a.stick_left", 0, 0);
+    assert!(!snapshot.shared.input.gamepad.pad_ports["a"].left_stick_enabled);
+    assert_eq!(row(&left, "pad.a.stick_left").selected, 0);
+    assert!(snapshot.shared.input.gamepad.pad_ports["a"].right_stick_enabled);
+    let right = set_with_pads(&mut snapshot, &pads, "pad.a.stick_right", 0, 0);
+    assert!(!snapshot.shared.input.gamepad.pad_ports["a"].right_stick_enabled);
+    assert_eq!(row(&right, "pad.a.stick_right").selected, 0);
     // Screen reset restores this pad's deadzone and hat switch, keeps
     // the player slot (the devices radio owns assignment, not this
-    // screen).
-    assert_eq!(snapshot.shared.input.gamepad.pad_ports[0].slot, Some(0));
+    // screen). Assign through the radio first: defaults park everything.
+    set_with_pads(&mut snapshot, &pads, "devices.p1.gamepad", 1, 0);
+    assert_eq!(snapshot.shared.input.gamepad.pad_ports["a"].slot, Some(0));
     let mut capture: CaptureSlot = None;
     let reset = with_test_deps(|| {
         let mut touch_capable = true;
@@ -2474,7 +2528,7 @@ fn pad_screen_sets_deadzone_triggers_and_resets() {
         apply_command_to(
             &mut snapshot,
             &serde_json::to_string(&WireCommand {
-                key: "reset.pad.1".to_string(),
+                key: "reset.pad.a".to_string(),
                 index: 0,
                 number: 0,
                 op: WireOp::ResetSection,
@@ -2493,20 +2547,25 @@ fn pad_screen_sets_deadzone_triggers_and_resets() {
         .expect("reset applies")
     });
     assert_eq!(
-        snapshot.shared.input.gamepad.pad_ports[0].deadzone_percent,
+        snapshot.shared.input.gamepad.pad_ports["a"].deadzone_percent,
         DEFAULT_DEADZONE_PERCENT
     );
     assert!(
-        snapshot.shared.input.gamepad.pad_ports[0].dpad_enabled,
+        snapshot.shared.input.gamepad.pad_ports["a"].dpad_enabled,
         "pad reset restores the hat switch"
     );
+    assert!(
+        snapshot.shared.input.gamepad.pad_ports["a"].left_stick_enabled
+            && snapshot.shared.input.gamepad.pad_ports["a"].right_stick_enabled,
+        "pad reset restores the stick switches"
+    );
     assert_eq!(
-        snapshot.shared.input.gamepad.pad_ports[0].slot,
+        snapshot.shared.input.gamepad.pad_ports["a"].slot,
         Some(0),
         "pad reset never moves the player assignment"
     );
     assert_eq!(
-        row(&reset, "pad.1.deadzone").number,
+        row(&reset, "pad.a.deadzone").number,
         i64::from(DEFAULT_DEADZONE_PERCENT)
     );
 }
@@ -2524,15 +2583,33 @@ fn order_of(pads: &[GamepadInfo]) -> Vec<String> {
         .collect()
 }
 
+/// Assign pad "a" to player 1: mapping rows only render for assigned
+/// live pads (defaults park everything until a connect-time claim or
+/// an explicit assign), so tests needing rows seed it up front.
+fn assign_pad_a(snapshot: &mut SettingsSnapshot) {
+    snapshot
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .entry("a".to_string())
+        .or_default()
+        .slot = Some(0);
+}
+
 fn two_pads() -> Vec<GamepadInfo> {
+    // Nintendo test pads: the shared helpers pin Nintendo caps, and
+    // per-layout coverage lives in the dedicated layout tests.
     vec![
         GamepadInfo {
             member: "pad:a".to_string(),
             name: "Pad A".to_string(),
+            vendor_id: Some(0x057E),
         },
         GamepadInfo {
             member: "pad:b".to_string(),
             name: "Pad B".to_string(),
+            vendor_id: Some(0x057E),
         },
     ]
 }
@@ -2582,10 +2659,12 @@ fn device_truth_sorts_vault_into_session_order() {
         GamepadInfo {
             member: "pad:b".to_string(),
             name: "Pad B".to_string(),
+            vendor_id: None,
         },
         GamepadInfo {
             member: "pad:a".to_string(),
             name: "Pad A".to_string(),
+            vendor_id: None,
         },
     ];
     let mut order = vec!["a".to_string(), "b".to_string()];
@@ -2598,10 +2677,12 @@ fn device_truth_sorts_vault_into_session_order() {
         GamepadInfo {
             member: "pad:c".to_string(),
             name: "Pad C".to_string(),
+            vendor_id: None,
         },
         GamepadInfo {
             member: "pad:a".to_string(),
             name: "Pad A".to_string(),
+            vendor_id: None,
         },
     ];
     let gamepads = ingest_truth(&pads, &mut order);
@@ -2619,10 +2700,12 @@ fn device_truth_appends_unseen_pads_to_order() {
         GamepadInfo {
             member: "pad:a".to_string(),
             name: "Pad A".to_string(),
+            vendor_id: None,
         },
         GamepadInfo {
             member: "pad:c".to_string(),
             name: "Pad C".to_string(),
+            vendor_id: None,
         },
     ];
     let (mut snapshot, _) = test_payload();
@@ -2680,19 +2763,37 @@ fn over_table_pads_have_no_screens_or_links() {
         .map(|n| GamepadInfo {
             member: format!("pad:p{n}"),
             name: format!("Pad {n}"),
+            vendor_id: None,
         })
         .collect();
     let payload = pad_payload(&test_payload().0, &pads);
     let ids: Vec<&str> = payload.sections.iter().map(|s| s.id.as_str()).collect();
-    assert!(ids.contains(&"pad.4"), "fourth pad keeps its screen");
-    assert!(ids.contains(&"pad.5"), "fifth pad gets its screen too");
+    assert!(ids.contains(&"pad.p3"), "fourth pad keeps its screen");
+    assert!(ids.contains(&"pad.p4"), "fifth pad gets its screen too");
 }
 
 #[test]
 fn gamepad_radio_assigns_one_pad_per_player() {
     let (mut snapshot, _) = test_payload();
     let pads = two_pads();
-    // Defaults park Pad A on player 1 and Pad B on player 2.
+    // Pad A drives player 1; pad B player 2 (assigned up front —
+    // defaults park everything until a connect-time claim or this radio).
+    snapshot
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .entry("b".to_string())
+        .or_default()
+        .slot = Some(1);
+    snapshot
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .entry("a".to_string())
+        .or_default()
+        .slot = Some(0);
     let first = set_with_pads(&mut snapshot, &pads, "audio.volume", 0, 42);
     assert_eq!(
         row(&first, "devices.p1.gamepad").selected,
@@ -2706,9 +2807,9 @@ fn gamepad_radio_assigns_one_pad_per_player() {
     );
     // Move Pad A to player 2: it leaves player 1 and parks Pad B.
     let moved = set_with_pads(&mut snapshot, &pads, "devices.p2.gamepad", 1, 0);
-    assert_eq!(snapshot.shared.input.gamepad.pad_ports[0].slot, Some(1));
+    assert_eq!(snapshot.shared.input.gamepad.pad_ports["a"].slot, Some(1));
     assert_eq!(
-        snapshot.shared.input.gamepad.pad_ports[1].slot, None,
+        snapshot.shared.input.gamepad.pad_ports["b"].slot, None,
         "mates park when a pad takes the port"
     );
     assert_eq!(row(&moved, "devices.p2.gamepad").selected, 1);
@@ -2721,7 +2822,7 @@ fn gamepad_radio_assigns_one_pad_per_player() {
     );
     // Unassigned clears the port without touching the other one.
     let cleared = set_with_pads(&mut snapshot, &pads, "devices.p2.gamepad", 0, 0);
-    assert_eq!(snapshot.shared.input.gamepad.pad_ports[0].slot, None);
+    assert_eq!(snapshot.shared.input.gamepad.pad_ports["a"].slot, None);
     assert_eq!(row(&cleared, "devices.p2.gamepad").selected, 0);
     // Player summaries follow the radio, not stale slots; the built-in
     // keyboard stays a p2 member by default, so the pad parks alone.
@@ -2770,6 +2871,20 @@ fn shortcut_clear_is_per_column() {
     use nerust_settings_core::model::input::ensure_default_shortcuts;
     let (mut snapshot, _) = test_payload();
     ensure_default_shortcuts(&mut snapshot.shared.input.shortcuts);
+    snapshot
+        .shared
+        .input
+        .shortcuts
+        .keyboard
+        .iter_mut()
+        .find(|binding| {
+            binding.action == nerust_settings_core::model::input::ShortcutAction::TogglePause
+        })
+        .expect("pause seeded")
+        .pads = BTreeMap::from([
+        ("a".to_string(), nerust_input_traits::StandardButton::Guide),
+        ("b".to_string(), nerust_input_traits::StandardButton::Guide),
+    ]);
     let pads = two_pads();
     let pause = snapshot
         .shared
@@ -2781,8 +2896,8 @@ fn shortcut_clear_is_per_column() {
             binding.action == nerust_settings_core::model::input::ShortcutAction::TogglePause
         })
         .expect("pause seeded");
-    assert!(pause.key.is_some() && pause.pad.is_some());
-    // Keyboard Clear keeps the pad twin.
+    assert!(pause.key.is_some());
+    // Keyboard Clear keeps the pad columns.
     let clear_key = |snapshot: &mut SettingsSnapshot| {
         with_test_deps(|| {
             let mut touch_capable = true;
@@ -2825,14 +2940,21 @@ fn shortcut_clear_is_per_column() {
         })
         .expect("pause persists");
     assert!(pause.key.is_none(), "keyboard column clears");
-    assert!(pause.pad.is_some(), "pad twin survives");
-    // Pad Clear keeps the keyboard twin.
+    assert_eq!(
+        pause.pads,
+        BTreeMap::from([
+            ("a".to_string(), nerust_input_traits::StandardButton::Guide),
+            ("b".to_string(), nerust_input_traits::StandardButton::Guide),
+        ]),
+        "pad columns survive"
+    );
+    // Pad Clear keeps the keyboard twin and the other pad.
     let clear_pad = |snapshot: &mut SettingsSnapshot| {
         with_test_deps(|| {
             let mut touch_capable = true;
 
             let command_json = serde_json::to_string(&WireCommand {
-                key: "controls.shortcut.toggle_pause.pad".to_string(),
+                key: "controls.shortcut.toggle_pause.pad.a".to_string(),
                 index: 0,
                 number: 0,
                 op: WireOp::ClearBinding,
@@ -2880,7 +3002,11 @@ fn shortcut_clear_is_per_column() {
             binding.action == nerust_settings_core::model::input::ShortcutAction::TogglePause
         })
         .expect("pause persists");
-    assert!(pause.pad.is_none(), "pad column clears");
+    assert_eq!(
+        pause.pads,
+        BTreeMap::from([("b".to_string(), nerust_input_traits::StandardButton::Guide)]),
+        "pad a column clears, pad b keeps its button"
+    );
     assert!(pause.key.is_some(), "keyboard twin survives");
 }
 
@@ -2908,27 +3034,66 @@ fn shortcuts_group_per_device_with_split_columns() {
         .iter()
         .find(|section| section.id == "controls.shortcuts")
         .expect("shortcuts screen exists");
-    // Keyboard rows show the key column; pad rows show the pad column.
+    // Keyboard rows show the key column; each connected pad gets its own
+    // pad-column rows showing that pad's buttons.
     let kbd = shortcuts
         .rows
         .iter()
         .find(|row| row.key == "controls.shortcut.toggle_pause.kbd")
         .expect("keyboard pause row exists");
     assert_eq!(kbd.text, "Space");
-    let pad = shortcuts
+    snapshot
+        .shared
+        .input
+        .shortcuts
+        .keyboard
+        .iter_mut()
+        .find(|binding| {
+            binding.action == nerust_settings_core::model::input::ShortcutAction::TogglePause
+        })
+        .expect("pause row exists")
+        .pads = BTreeMap::from([
+        ("a".to_string(), nerust_input_traits::StandardButton::Guide),
+        ("b".to_string(), nerust_input_traits::StandardButton::Guide),
+    ]);
+    let payload = with_test_deps(|| {
+        let json = open_payload(
+            &snapshot,
+            &test_keyboards(),
+            true,
+            &pads,
+            &order_of(&pads),
+            None,
+        )
+        .expect("open payload builds");
+        let payload: ViewPayload = json;
+        payload
+    });
+    let shortcuts = payload
+        .sections
+        .iter()
+        .find(|section| section.id == "controls.shortcuts")
+        .expect("shortcuts screen exists");
+    let pad1 = shortcuts
         .rows
         .iter()
-        .find(|row| row.key == "controls.shortcut.toggle_pause.pad")
-        .expect("pad pause row exists");
-    assert_eq!(pad.text, "Guide");
+        .find(|row| row.key == "controls.shortcut.toggle_pause.pad.a")
+        .expect("pad a pause row exists");
+    assert_eq!(pad1.text, "Guide");
+    let pad2 = shortcuts
+        .rows
+        .iter()
+        .find(|row| row.key == "controls.shortcut.toggle_pause.pad.b")
+        .expect("pad b pause row exists");
+    assert_eq!(pad2.text, "Guide");
     assert_eq!(
         shortcuts
             .rows
             .iter()
             .filter(|row| row.kind == RowKind::Capture)
             .count(),
-        12,
-        "one shared pad block: six keyboard rows plus six pad rows"
+        18,
+        "per-pad blocks: six keyboard rows plus six rows per pad"
     );
 }
 
@@ -2993,8 +3158,8 @@ fn first_pad_mapping_row(payload: &ViewPayload) -> (String, String) {
     let section = payload
         .sections
         .iter()
-        .find(|section| section.id == "pad.1")
-        .expect("pad.1 screen exists while connected");
+        .find(|section| section.id == "pad.a")
+        .expect("pad.a screen exists while connected");
     section
         .rows
         .iter()
@@ -3004,32 +3169,46 @@ fn first_pad_mapping_row(payload: &ViewPayload) -> (String, String) {
 }
 
 #[test]
-fn stale_disconnect_keeps_live_pad_on_its_rank() {
-    // Issue 1 regression: pad A (rank 0) disconnects, pad B connects
-    // (rank 1). The live list compacts to [B], but the screen, the
-    // radio value, and the override write must all use rank 1 — the
-    // index the session commit path reads. Live-position indexing
-    // wrote rank 0, so the remap showed in settings but never fired.
+fn stale_disconnect_keeps_live_pad_on_its_device() {
+    // Issue 1 regression: pad A disconnects, pad B (a different device)
+    // connects. The live list compacts to [B], but the screen, the
+    // radio value, and the override write must all use pad B's device —
+    // the key the session commit path reads. Live-position indexing
+    // wrote pad A's row, so the remap showed in settings but never fired.
+    // Pad B drives player 1 here (as after a connect-time claim), so
+    // the screen carries mapping rows to remap.
     let (mut snapshot, _) = test_payload();
+    snapshot
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .entry("live-b".to_string())
+        .or_default()
+        .slot = Some(0);
     let live = vec![GamepadInfo {
         member: "pad:live-b".to_string(),
         name: "Pad B".to_string(),
+        vendor_id: None,
     }];
     let order = vec!["stale-a".to_string(), "live-b".to_string()];
     let payload = pad_payload_ordered(&snapshot, &live, &order);
     let ids: Vec<&str> = payload.sections.iter().map(|s| s.id.as_str()).collect();
-    assert!(ids.contains(&"pad.2"), "live pad keeps its rank screen");
+    assert!(
+        ids.contains(&"pad.live-b"),
+        "live pad keeps its device screen"
+    );
     let screen = payload
         .sections
         .iter()
-        .find(|section| section.id == "pad.2")
-        .expect("pad.2 screen exists");
+        .find(|section| section.id == "pad.live-b")
+        .expect("pad.live-b screen exists");
     assert!(
-        screen.rows.iter().any(|row| row.key == "pad.2.slot"),
-        "rank screen carries its slot row"
+        screen.rows.iter().any(|row| row.key == "pad.live-b.slot"),
+        "device screen carries its slot row"
     );
-    // A remap started on the rank-1 screen lands in pad_bindings[1],
-    // the table the session reads for rank 1.
+    // A remap started on the device screen lands in pad B's row, the
+    // table the session reads for pad B.
     let (key, _) = screen
         .rows
         .iter()
@@ -3062,7 +3241,7 @@ fn stale_disconnect_keeps_live_pad_on_its_rank() {
         )
         .expect("capture starts")
     });
-    assert!(started.capture.is_some(), "rank-1 capture pending");
+    assert!(started.capture.is_some(), "device capture pending");
     let (_, consumed) = with_test_deps(|| {
         apply_hardware_key(
             96,
@@ -3082,17 +3261,16 @@ fn stale_disconnect_keeps_live_pad_on_its_rank() {
     });
     assert!(consumed, "live pad's own press is consumed");
     let systems = &snapshot.shared.input.systems;
-    let bound: Vec<usize> = systems
+    let bound: Vec<String> = systems
         .values()
         .flat_map(|settings| settings.pad_bindings.iter())
-        .enumerate()
         .filter(|(_, entries)| !entries.is_empty())
-        .map(|(index, _)| index)
+        .map(|(device, _)| device.clone())
         .collect();
     assert_eq!(
         bound,
-        vec![1],
-        "override lands on rank 1, not live position 0"
+        vec!["live-b".to_string()],
+        "override lands on pad B, not live position 0"
     );
 }
 
@@ -3101,14 +3279,15 @@ fn pad_mapping_screens_hide_dpad_rows() {
     // The hat stays fixed (its switch rides the pad screen), so
     // per-pad mapping never offers dpad rows: face buttons keep
     // capture rows, Up/Down/Left/Right do not.
-    let (snapshot, _) = test_payload();
+    let (mut snapshot, _) = test_payload();
+    assign_pad_a(&mut snapshot);
     let pads = two_pads();
     let payload = pad_payload(&snapshot, &pads);
     let section = payload
         .sections
         .iter()
-        .find(|section| section.id == "pad.1")
-        .expect("pad.1 screen exists while connected");
+        .find(|section| section.id == "pad.a")
+        .expect("pad.a screen exists while connected");
     let labels: Vec<&str> = section
         .rows
         .iter()
@@ -3143,11 +3322,12 @@ fn pad_payload_ordered(
 fn pad_mapping_capture_lands_override_from_own_pad() {
     use nerust_input_traits::StandardButton;
     let (mut snapshot, _) = test_payload();
+    assign_pad_a(&mut snapshot);
     let pads = two_pads();
     let payload = pad_payload(&snapshot, &pads);
     let (key, _) = first_pad_mapping_row(&payload);
     // Slot, deadzone, and hat rows share the screen with mapping.
-    for probe in ["pad.1.slot", "pad.1.deadzone", "pad.1.dpad"] {
+    for probe in ["pad.a.slot", "pad.a.deadzone", "pad.a.dpad"] {
         assert!(
             payload
                 .sections
@@ -3185,9 +3365,10 @@ fn pad_mapping_capture_lands_override_from_own_pad() {
         .input
         .systems
         .values()
-        .flat_map(|settings| settings.pad_bindings[0].iter())
+        .flat_map(|settings| settings.pad_bindings.values())
+        .flat_map(|entries| entries.iter())
         .collect();
-    assert_eq!(overrides.len(), 1, "one override stored on pad 0");
+    assert_eq!(overrides.len(), 1, "one override stored on the pad");
     assert_eq!(
         overrides[0].button,
         StandardButton::South,
@@ -3201,7 +3382,7 @@ fn pad_mapping_capture_lands_override_from_own_pad() {
         .flat_map(|section| &section.rows)
         .find(|row| row.key == key)
         .expect("mapping row persists");
-    assert_eq!(row.text, "A (bottom)", "face buttons show cap and position");
+    assert_eq!(row.text, "B", "face buttons show the Nintendo cap");
     let _ = out;
 }
 
@@ -3326,13 +3507,14 @@ fn reset_screen_err(snapshot: &mut SettingsSnapshot, pads: &[GamepadInfo], key: 
 #[test]
 fn pad_mapping_capture_ignores_other_pads_and_keys() {
     let (mut snapshot, _) = test_payload();
+    assign_pad_a(&mut snapshot);
     let pads = two_pads();
     let payload = pad_payload(&snapshot, &pads);
     let (key, _) = first_pad_mapping_row(&payload);
     let mut capture: CaptureSlot = None;
     set_with_pads_capture(&mut snapshot, &pads, &mut capture, &key);
     assert!(capture.is_some(), "pad mapping capture pending");
-    // Pad 1's button must not land on pad 0's row.
+    // Pad b's button must not land on pad a's row.
     let (_, consumed_other) = with_test_deps(|| {
         apply_hardware_key(
             97,
@@ -3379,7 +3561,10 @@ fn pad_mapping_capture_ignores_other_pads_and_keys() {
             .input
             .systems
             .values()
-            .all(|settings| settings.pad_bindings[0].is_empty()),
+            .all(|settings| settings
+                .pad_bindings
+                .values()
+                .all(|entries| entries.is_empty())),
         "ignored presses store nothing"
     );
 }
@@ -3387,6 +3572,7 @@ fn pad_mapping_capture_ignores_other_pads_and_keys() {
 #[test]
 fn pad_mapping_clear_resets_override_to_default() {
     let (mut snapshot, _) = test_payload();
+    assign_pad_a(&mut snapshot);
     let pads = two_pads();
     let payload = pad_payload(&snapshot, &pads);
     let (key, _) = first_pad_mapping_row(&payload);
@@ -3411,12 +3597,12 @@ fn pad_mapping_clear_resets_override_to_default() {
         .expect("pad capture applies")
     });
     assert!(
-        snapshot
-            .shared
-            .input
-            .systems
-            .values()
-            .any(|settings| !settings.pad_bindings[0].is_empty()),
+        snapshot.shared.input.systems.values().any(|settings| {
+            settings
+                .pad_bindings
+                .values()
+                .any(|entries| !entries.is_empty())
+        }),
         "override seeded"
     );
     // Clear removes the override; the row falls back to the default.
@@ -3427,7 +3613,10 @@ fn pad_mapping_clear_resets_override_to_default() {
             .input
             .systems
             .values()
-            .all(|settings| settings.pad_bindings[0].is_empty()),
+            .all(|settings| settings
+                .pad_bindings
+                .values()
+                .all(|entries| entries.is_empty())),
         "clear drops the override"
     );
     let row = cleared
@@ -3454,14 +3643,15 @@ fn pad_mapping_conflict_surfaces_once_through_issues() {
     // issues (save-blocking validation), never as duplicate rows:
     // the capture payload already carries the conflict.
     let (mut snapshot, _) = test_payload();
+    assign_pad_a(&mut snapshot);
     let pads = two_pads();
     let payload = pad_payload(&snapshot, &pads);
     // Two mapping rows on the same pad screen: override both to South.
     let keys: Vec<String> = payload
         .sections
         .iter()
-        .find(|section| section.id == "pad.1")
-        .expect("pad.1 screen exists")
+        .find(|section| section.id == "pad.a")
+        .expect("pad.a screen exists")
         .rows
         .iter()
         .filter(|row| row.kind == RowKind::Capture)
@@ -3496,7 +3686,7 @@ fn pad_mapping_conflict_surfaces_once_through_issues() {
     }
     let out = second_out.expect("second capture projects");
     assert!(
-        out.issues.iter().any(|issue| issue.contains('A')),
+        out.issues.iter().any(|issue| issue.contains('B')),
         "issue names the double-mapped button: {:?}",
         out.issues
     );
@@ -3504,8 +3694,8 @@ fn pad_mapping_conflict_surfaces_once_through_issues() {
     let section = conflicted
         .sections
         .iter()
-        .find(|section| section.id == "pad.1")
-        .expect("pad.1 screen exists");
+        .find(|section| section.id == "pad.a")
+        .expect("pad.a screen exists");
     assert!(
         section
             .rows
@@ -3520,13 +3710,14 @@ fn double_mapping_surfaces_issue_in_the_capture_payload() {
     // Conflicts block submit, so the waiter must see them at capture
     // time, not only at save: the capture payload already carries issues.
     let (mut snapshot, _) = test_payload();
+    assign_pad_a(&mut snapshot);
     let pads = two_pads();
     let payload = pad_payload(&snapshot, &pads);
     let keys: Vec<String> = payload
         .sections
         .iter()
-        .find(|section| section.id == "pad.1")
-        .expect("pad.1 screen exists")
+        .find(|section| section.id == "pad.a")
+        .expect("pad.a screen exists")
         .rows
         .iter()
         .filter(|row| row.kind == RowKind::Capture)
@@ -3565,8 +3756,68 @@ fn double_mapping_surfaces_issue_in_the_capture_payload() {
         "conflict surfaces immediately, not only at save"
     );
     assert!(
-        out.issues.iter().any(|issue| issue.contains('A')),
+        out.issues.iter().any(|issue| issue.contains('B')),
         "issue names the double-mapped button: {:?}",
+        out.issues
+    );
+}
+
+#[test]
+fn pad_conflict_names_resolve_through_the_vault() {
+    // UUID-hex keys never leak into messages: the vault display name
+    // resolves at format time, unknown devices fall back to the key.
+    let (mut snapshot, _) = test_payload();
+    assign_pad_a(&mut snapshot);
+    snapshot
+        .shared
+        .input
+        .gamepad
+        .pad_names
+        .insert("a".to_string(), "Pad A Display".to_string());
+    let pads = two_pads();
+    let payload = pad_payload(&snapshot, &pads);
+    let keys: Vec<String> = payload
+        .sections
+        .iter()
+        .find(|section| section.id == "pad.a")
+        .expect("pad.a screen exists")
+        .rows
+        .iter()
+        .filter(|row| row.kind == RowKind::Capture)
+        .take(2)
+        .map(|row| row.key.clone())
+        .collect();
+    let mut second_out = None;
+    for (n, key) in keys.iter().enumerate() {
+        let mut capture: CaptureSlot = None;
+        set_with_pads_capture(&mut snapshot, &pads, &mut capture, key);
+        let (out, _) = with_test_deps(|| {
+            apply_hardware_key(
+                96,
+                Some("a"),
+                true,
+                &mut snapshot,
+                &mut capture,
+                Projection {
+                    keyboards: &test_keyboards(),
+                    touch_capable: true,
+                    gamepads: &pads,
+                    pad_order: &order_of(&pads),
+                    i18n: sys_display(AppLanguage::SystemDefault),
+                },
+            )
+            .expect("pad capture applies")
+        });
+        if n == 1 {
+            second_out = out;
+        }
+    }
+    let out = second_out.expect("second capture projects");
+    assert!(
+        out.issues
+            .iter()
+            .any(|issue| issue.starts_with("Pad A Display:")),
+        "issue names the vault display name, not the key: {:?}",
         out.issues
     );
 }
@@ -3574,6 +3825,7 @@ fn double_mapping_surfaces_issue_in_the_capture_payload() {
 #[test]
 fn pad_capture_prompt_stays_minimal() {
     let (mut snapshot, _) = test_payload();
+    assign_pad_a(&mut snapshot);
     let pads = two_pads();
     let payload = pad_payload(&snapshot, &pads);
     let (key, _) = first_pad_mapping_row(&payload);
@@ -3653,6 +3905,7 @@ fn keys_reset_keeps_pad_overrides() {
     // screen lists keyboard bindings only, so its reset clears those
     // overrides and leaves the pad screens' overrides alone.
     let (mut snapshot, _) = test_payload();
+    assign_pad_a(&mut snapshot);
     let pads = two_pads();
     // Keyboard override on the first keys screen.
     let keyed = pad_payload(&snapshot, &pads);
@@ -3743,7 +3996,9 @@ fn keys_reset_keeps_pad_overrides() {
         .map(|settings| settings.pad_bindings.clone())
         .collect();
     assert!(
-        pads_before.iter().any(|bindings| !bindings[0].is_empty()),
+        pads_before
+            .iter()
+            .any(|bindings| bindings.values().any(|entries| !entries.is_empty())),
         "pad override stored to protect"
     );
     reset_screen(&mut snapshot, &pads, &format!("reset.keys.{system}"));
@@ -3780,14 +4035,15 @@ fn assigned_slot_row_reads_its_assignment() {
     // state.
     let (mut snapshot, _) = test_payload();
     let pads = two_pads();
-    // Defaults park Pad A on player 1.
+    // Explicitly assign: defaults park everything now.
+    assign_pad_a(&mut snapshot);
     let payload = pad_payload(&snapshot, &pads);
     let slot = payload
         .sections
         .iter()
-        .find(|section| section.id == "pad.1")
-        .and_then(|section| section.rows.iter().find(|row| row.key == "pad.1.slot"))
-        .expect("pad.1 slot row exists");
+        .find(|section| section.id == "pad.a")
+        .and_then(|section| section.rows.iter().find(|row| row.key == "pad.a.slot"))
+        .expect("pad.a slot row exists");
     assert_eq!(slot.kind, RowKind::Info, "assigned slot stays put");
     assert_eq!(slot.label, "Player 1", "slot names its player");
     assert_eq!(slot.text, "Pad A", "slot confirms whose screen this is");
@@ -3797,8 +4053,8 @@ fn assigned_slot_row_reads_its_assignment() {
     let slot = parked
         .sections
         .iter()
-        .find(|section| section.id == "pad.1")
-        .and_then(|section| section.rows.iter().find(|row| row.key == "pad.1.slot"))
+        .find(|section| section.id == "pad.a")
+        .and_then(|section| section.rows.iter().find(|row| row.key == "pad.a.slot"))
         .expect("parked slot row exists");
     assert_eq!(slot.kind, RowKind::Info, "parked slot stays put");
     assert_eq!(slot.text, "Not assigned", "parked slot reads empty");
@@ -3969,11 +4225,11 @@ fn devices_screen_gears_into_pad_screens() {
     let gear = devices
         .rows
         .iter()
-        .find(|row| row.key == "devices.p1.pad1")
-        .expect("gear into pad 1 exists");
-    assert_eq!(gear.target, "pad.1");
+        .find(|row| row.key == "devices.p1.pad.a")
+        .expect("gear into pad a exists");
+    assert_eq!(gear.target, "pad.a");
     assert!(
-        payload.sections.iter().any(|section| section.id == "pad.1"),
+        payload.sections.iter().any(|section| section.id == "pad.a"),
         "pad screen exists while connected"
     );
 }
@@ -4151,14 +4407,25 @@ fn finish_rejects_conflicting_bindings() {
 
 #[test]
 fn pad_screens_scope_mapping_rows_to_the_assigned_player() {
-    // Defaults park Pad A on player 1 and Pad B on player 2.
-    let (snapshot, _) = test_payload();
+    // Pad A drives player 1, pad B player 2 (both assigned up front:
+    // defaults park everything).
+    let (mut snapshot, _) = test_payload();
+    for (device, port) in [("a", 0), ("b", 1)] {
+        snapshot
+            .shared
+            .input
+            .gamepad
+            .pad_ports
+            .entry(device.to_string())
+            .or_default()
+            .slot = Some(port);
+    }
     let payload = pad_payload(&snapshot, &two_pads());
     let pad1 = payload
         .sections
         .iter()
-        .find(|section| section.id == "pad.1")
-        .expect("pad.1 screen exists");
+        .find(|section| section.id == "pad.a")
+        .expect("pad.a screen exists");
     assert!(
         pad1.rows
             .iter()
@@ -4172,8 +4439,8 @@ fn pad_screens_scope_mapping_rows_to_the_assigned_player() {
     let pad2 = payload
         .sections
         .iter()
-        .find(|section| section.id == "pad.2")
-        .expect("pad.2 screen exists");
+        .find(|section| section.id == "pad.b")
+        .expect("pad.b screen exists");
     assert!(
         pad2.rows
             .iter()
@@ -4191,13 +4458,14 @@ fn pad_screen_drops_single_attachment_headers() {
     // Rows scope to this pad's own slot, so each machine carries exactly
     // one attachment: the machine header stays, the per-machine player
     // sub-header names nothing new and goes.
-    let (snapshot, _) = test_payload();
+    let (mut snapshot, _) = test_payload();
+    assign_pad_a(&mut snapshot);
     let payload = pad_payload(&snapshot, &two_pads());
     let pad1 = payload
         .sections
         .iter()
-        .find(|section| section.id == "pad.1")
-        .expect("pad.1 screen exists");
+        .find(|section| section.id == "pad.a")
+        .expect("pad.a screen exists");
     let headers: Vec<&str> = pad1
         .rows
         .iter()
@@ -4216,9 +4484,16 @@ fn unassigned_pad_slot_row_names_category() {
     // Assigned rows read `Player 1` / pad name; unassigned rows name the
     // category (`Gamepad`) since the state already reads `Not assigned`.
     let (mut snapshot, _) = test_payload();
-    snapshot.shared.input.gamepad.pad_ports[0].slot = None;
+    snapshot
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .entry("a".to_string())
+        .or_default()
+        .slot = None;
     let payload = pad_payload(&snapshot, &two_pads());
-    let row = row(&payload, "pad.1.slot");
+    let row = row(&payload, "pad.a.slot");
     assert_eq!(row.label, "Gamepad", "unassigned slot names the category");
     assert_eq!(row.text, "Not assigned", "unassigned slot reads empty");
 }
@@ -4227,7 +4502,15 @@ fn unassigned_pad_slot_row_names_category() {
 fn disconnected_pad_restores_silently_without_a_second_row() {
     // No `.stale` row next to the radio: the radio already reads None
     // while the reservation persists, and reconnect restores it.
-    let (snapshot, _) = test_payload();
+    let (mut snapshot, _) = test_payload();
+    snapshot
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .entry("a".to_string())
+        .or_default()
+        .slot = Some(0);
     let payload = pad_payload(&snapshot, &[]);
     assert!(
         payload
@@ -4238,7 +4521,7 @@ fn disconnected_pad_restores_silently_without_a_second_row() {
         "no stale row repeats the radio"
     );
     assert_eq!(
-        snapshot.shared.input.gamepad.pad_ports[0].slot,
+        snapshot.shared.input.gamepad.pad_ports["a"].slot,
         Some(0),
         "the reservation itself persists for the reconnect"
     );
@@ -4257,15 +4540,22 @@ fn shortcuts_empty_state_names_inputs_not_keyboards() {
 #[test]
 fn unassigned_pad_points_at_devices_instead_of_mapping_rows() {
     let (mut snapshot, _) = test_payload();
-    snapshot.shared.input.gamepad.pad_ports[0].slot = None;
+    snapshot
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .entry("a".to_string())
+        .or_default()
+        .slot = None;
     let payload = pad_payload(&snapshot, &two_pads());
     let pad1 = payload
         .sections
         .iter()
-        .find(|section| section.id == "pad.1")
-        .expect("pad.1 screen exists");
+        .find(|section| section.id == "pad.a")
+        .expect("pad.a screen exists");
     assert!(
-        pad1.rows.iter().any(|row| row.key == "pad.1.unassigned"),
+        pad1.rows.iter().any(|row| row.key == "pad.a.unassigned"),
         "unassigned pad explains where to assign"
     );
     assert!(
@@ -4276,8 +4566,19 @@ fn unassigned_pad_points_at_devices_instead_of_mapping_rows() {
 
 #[test]
 fn devices_gears_stay_within_their_player() {
-    // Defaults park Pad A on player 1 and Pad B on player 2.
-    let (snapshot, _) = test_payload();
+    // Pads A and B drive players 1 and 2 (assigned up front):
+    // gears stay on their own player's screen.
+    let (mut snapshot, _) = test_payload();
+    for (device, port) in [("a", 0), ("b", 1)] {
+        snapshot
+            .shared
+            .input
+            .gamepad
+            .pad_ports
+            .entry(device.to_string())
+            .or_default()
+            .slot = Some(port);
+    }
     let payload = pad_payload(&snapshot, &two_pads());
     let devices_p1 = payload
         .sections
@@ -4288,14 +4589,14 @@ fn devices_gears_stay_within_their_player() {
         devices_p1
             .rows
             .iter()
-            .any(|row| row.key == "devices.p1.pad1"),
+            .any(|row| row.key == "devices.p1.pad.a"),
         "own pad keeps its gear"
     );
     assert!(
         !devices_p1
             .rows
             .iter()
-            .any(|row| row.key == "devices.p1.pad2"),
+            .any(|row| row.key == "devices.p1.pad.b"),
         "player-2's pad has no gear on player-1's screen"
     );
     let devices_p2 = payload
@@ -4307,14 +4608,14 @@ fn devices_gears_stay_within_their_player() {
         devices_p2
             .rows
             .iter()
-            .any(|row| row.key == "devices.p2.pad2"),
+            .any(|row| row.key == "devices.p2.pad.b"),
         "own pad keeps its gear"
     );
     assert!(
         !devices_p2
             .rows
             .iter()
-            .any(|row| row.key == "devices.p2.pad1"),
+            .any(|row| row.key == "devices.p2.pad.a"),
         "player-1's pad has no gear on player-2's screen"
     );
 }
@@ -4324,7 +4625,14 @@ fn unassigned_pad_gears_live_under_player_one() {
     // An unassigned pad gears in once, under player 1: the same pad never
     // gears in from two players at once.
     let (mut snapshot, _) = test_payload();
-    snapshot.shared.input.gamepad.pad_ports[1].slot = None;
+    snapshot
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .entry("b".to_string())
+        .or_default()
+        .slot = None;
     let payload = pad_payload(&snapshot, &two_pads());
     let devices_p1 = payload
         .sections
@@ -4332,7 +4640,7 @@ fn unassigned_pad_gears_live_under_player_one() {
         .find(|section| section.id == "devices.p1")
         .expect("devices.p1 exists");
     assert!(
-        devices_p1.rows.iter().any(|row| row.target == "pad.2"),
+        devices_p1.rows.iter().any(|row| row.target == "pad.b"),
         "unassigned pad gears in from player 1"
     );
     let devices_p2 = payload
@@ -4341,30 +4649,69 @@ fn unassigned_pad_gears_live_under_player_one() {
         .find(|section| section.id == "devices.p2")
         .expect("devices.p2 exists");
     assert!(
-        !devices_p2.rows.iter().any(|row| row.target == "pad.2"),
+        !devices_p2.rows.iter().any(|row| row.target == "pad.b"),
         "unassigned pad never gears in from player 2"
     );
 }
 
 #[test]
 fn pad_rows_show_cap_prints_not_positions() {
-    let (snapshot, _) = test_payload();
+    let (mut snapshot, _) = test_payload();
+    assign_pad_a(&mut snapshot);
     let payload = pad_payload(&snapshot, &two_pads());
     for (key, want) in [
+        ("pad.a.nes.nes.attachment.player1.nes.control.a", "B"),
+        ("pad.a.nes.nes.attachment.player1.nes.control.b", "A"),
         (
-            "pad.1.nes.nes.attachment.player1.nes.control.a",
-            "A (bottom)",
-        ),
-        (
-            "pad.1.nes.nes.attachment.player1.nes.control.b",
-            "B (right)",
-        ),
-        (
-            "pad.1.nes.nes.attachment.player1.nes.control.select",
+            "pad.a.nes.nes.attachment.player1.nes.control.select",
             "Back",
         ),
     ] {
         assert_eq!(row(&payload, key).text, *want, "{key} shows its cap");
+    }
+}
+
+#[test]
+fn pad_rows_show_vendor_caps_per_pad() {
+    // Same control, three vendors: Sony symbols, Nintendo letters,
+    // unknown-vendor Xbox letters. Display order follows pad_order.
+    // Nin and the unknown pad drive player 2 by explicit assignment
+    // (defaults park everything); Sony drives player 1.
+    let (mut snapshot, _) = test_payload();
+    for (device, port) in [("sony", 0), ("nin", 1), ("other", 1)] {
+        snapshot
+            .shared
+            .input
+            .gamepad
+            .pad_ports
+            .entry(device.to_string())
+            .or_default()
+            .slot = Some(port);
+    }
+    let pads = vec![
+        GamepadInfo {
+            member: "pad:sony".to_string(),
+            name: "Sony Pad".to_string(),
+            vendor_id: Some(0x054C),
+        },
+        GamepadInfo {
+            member: "pad:nin".to_string(),
+            name: "Nintendo Pad".to_string(),
+            vendor_id: Some(0x057E),
+        },
+        GamepadInfo {
+            member: "pad:other".to_string(),
+            name: "Unknown Pad".to_string(),
+            vendor_id: None,
+        },
+    ];
+    let payload = pad_payload(&snapshot, &pads);
+    for (key, want) in [
+        ("pad.sony.nes.nes.attachment.player1.nes.control.a", "×"),
+        ("pad.nin.nes.nes.attachment.player2.nes.control.a", "B"),
+        ("pad.other.nes.nes.attachment.player2.nes.control.a", "A"),
+    ] {
+        assert_eq!(row(&payload, key).text, *want, "{key} shows its vendor cap");
     }
 }
 

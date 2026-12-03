@@ -33,37 +33,37 @@ pub fn test_nes_defaults() -> DesktopSharedSettings {
         ShortcutBinding {
             action: ShortcutAction::TogglePause,
             key: Some(Key::Space),
-            pad: None,
+            pads: Default::default(),
         },
         ShortcutBinding {
             action: ShortcutAction::SaveActiveSlot,
             key: Some(Key::F5),
-            pad: None,
+            pads: Default::default(),
         },
         ShortcutBinding {
             action: ShortcutAction::SelectNextSlot,
             key: Some(Key::F6),
-            pad: None,
+            pads: Default::default(),
         },
         ShortcutBinding {
             action: ShortcutAction::SelectPreviousSlot,
             key: Some(Key::F7),
-            pad: None,
+            pads: Default::default(),
         },
         ShortcutBinding {
             action: ShortcutAction::LoadActiveSlot,
             key: Some(Key::F8),
-            pad: None,
+            pads: Default::default(),
         },
         ShortcutBinding {
             action: ShortcutAction::ToggleFullscreen,
             key: Some(Key::F11),
-            pad: None,
+            pads: Default::default(),
         },
         ShortcutBinding {
             action: ShortcutAction::Reset,
             key: None,
-            pad: None,
+            pads: Default::default(),
         },
     ];
     settings

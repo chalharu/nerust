@@ -10,7 +10,9 @@ use nerust_gui_viewmodel::settings::{
     ValidationIssue, ViewModelError,
     dto::{ChoiceView, choice_position},
 };
+use nerust_input_traits::PadLayout;
 use nerust_settings_core::{
+    editor::CaptureTarget,
     i18n::{I18n, UiText},
     model::{
         app_state::DesktopAppState, input::ensure_default_shortcuts, language::AppLanguage,
@@ -22,6 +24,7 @@ use panechord::backend::{View, WeakView};
 use panechord::{Binding, Choice, Command, Executor, Keyed, Store, Subscription};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     path::Path,
     rc::Rc,
     sync::Arc,
@@ -60,6 +63,32 @@ fn default_snapshot(factories: &[Arc<dyn CoreFactory>]) -> SettingsSnapshot {
     }
 }
 
+/// Zip the live session pad list into dialog entries, pairing each
+/// device with its button layout and display name. Layouts ride the same
+/// poll, so every live device resolves; unknown devices fall back to Xbox
+/// caps. Names come from the settings vault (written on connect), with
+/// the bare key as fallback.
+fn pad_entries(
+    live: Vec<String>,
+    layouts: &std::collections::BTreeMap<String, PadLayout>,
+    names: &std::collections::BTreeMap<String, String>,
+) -> Vec<PadEntry> {
+    live.into_iter()
+        .map(|device| {
+            let layout = layouts
+                .get(&device)
+                .copied()
+                .unwrap_or(nerust_input_traits::PadLayout::Xbox);
+            let name = names.get(&device).cloned().unwrap_or(device.clone());
+            PadEntry {
+                device,
+                name,
+                layout,
+            }
+        })
+        .collect()
+}
+
 /// Copy one reset scope's backing fields wholesale from the defaults.
 fn apply_reset_scope(
     draft: &mut SettingsSnapshot,
@@ -83,14 +112,96 @@ fn apply_reset_scope(
     }
 }
 
+/// Adopt live-only pad rows into a dialog-side snapshot (draft or
+/// baseline): devices the session connected while the dialog was open
+/// carry their claim, display name, mappings, and seeded shortcuts here,
+/// so the open dialog shows Player 1 (not unassigned) and saving keeps
+/// the claim instead of wiping it. Draft-known devices stay untouched,
+/// so in-progress user edits never lose to a hotplug.
+fn adopt_live_pad_rows(target: &mut SettingsSnapshot, live: &SettingsSnapshot) {
+    let fresh: Vec<String> = live
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .keys()
+        .filter(|device| !target.shared.input.gamepad.pad_ports.contains_key(*device))
+        .cloned()
+        .collect();
+    if fresh.is_empty() {
+        return;
+    }
+    let live_gamepad = &live.shared.input.gamepad;
+    let gamepad = &mut target.shared.input.gamepad;
+    for device in &fresh {
+        if let Some(row) = live_gamepad.pad_ports.get(device) {
+            gamepad.pad_ports.insert(device.clone(), *row);
+        }
+        if let Some(name) = live_gamepad.pad_names.get(device) {
+            gamepad.pad_names.insert(device.clone(), name.clone());
+        }
+    }
+    for (system, live_system) in live.shared.input.systems.iter() {
+        if let Some(system_settings) = target.shared.input.systems.get_mut(system) {
+            for device in &fresh {
+                if let Some(bindings) = live_system.pad_bindings.get(device) {
+                    system_settings
+                        .pad_bindings
+                        .entry(device.clone())
+                        .or_insert_with(|| bindings.clone());
+                }
+            }
+        }
+    }
+    for binding in target.shared.input.shortcuts.keyboard.iter_mut() {
+        if let Some(live_binding) = live
+            .shared
+            .input
+            .shortcuts
+            .keyboard
+            .iter()
+            .find(|candidate| candidate.action == binding.action)
+        {
+            for device in &fresh {
+                if let Some(button) = live_binding.pads.get(device) {
+                    binding.pads.entry(device.clone()).or_insert(*button);
+                }
+            }
+        }
+    }
+}
+
 /// Validation issues rendered in the draft language at the call site.
 /// The view model only carries structured kinds; text resolves here
-/// against the terminal (`SystemDefault` follows the OS locale).
-fn issues_text(choice: AppLanguage, issues: &[ValidationIssue]) -> String {
+/// against the terminal (`SystemDefault` follows the OS locale). Device
+/// keys resolve through the vault display names so UUID-hex keys never
+/// leak into messages.
+fn issues_text(
+    choice: AppLanguage,
+    issues: &[ValidationIssue],
+    layouts: &std::collections::BTreeMap<String, nerust_input_traits::PadLayout>,
+    names: &std::collections::BTreeMap<String, String>,
+) -> String {
+    use nerust_gui_viewmodel::settings::ValidationIssueKind;
     let language = crate::display_language(choice);
     issues
         .iter()
-        .map(|issue| issue.message(language))
+        .map(|issue| match &issue.kind {
+            ValidationIssueKind::PadConflict {
+                pad,
+                button,
+                labels,
+            } => {
+                let layout = layouts.get(pad).copied().unwrap_or_default();
+                let name = names.get(pad).map(String::as_str).unwrap_or(pad);
+                format!(
+                    "{name}: {}: {}",
+                    nerust_settings_core::labels::pad_cap(*button, layout),
+                    labels.join(", ")
+                )
+            }
+            _ => issue.message(language),
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -116,6 +227,17 @@ impl StoragePathValidator for FilesystemValidator {
     }
 }
 
+/// One enumerated pad for the Gamepads page: its device descriptor,
+/// the live device name, and its button layout. Disconnects drop
+/// from the live list; the dialog rebuilds its blocks from this on
+/// hotplug.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PadEntry {
+    pub device: String,
+    pub name: String,
+    pub layout: PadLayout,
+}
+
 pub(crate) struct Editor {
     vm: SettingsViewModel,
     executor: Rc<dyn Executor>,
@@ -123,15 +245,25 @@ pub(crate) struct Editor {
     /// Canonical defaults for the two reset buttons, built once from
     /// the installed factories (mirrors the Android reset source).
     defaults: SettingsSnapshot,
-    /// Enumerated gamepad count at dialog open. Zero until the gamepad
-    /// backend connects its first pad; hotplug while open does not refresh.
-    pad_count: usize,
+    /// Live pad list (session-order names + button layouts). The frame
+    /// loop pushes hotplug changes through `sync_pads`, which rebuilds
+    /// the per-pad blocks below; per-pad inner bindings follow the view
+    /// model live from there.
+    pads: Store<Vec<PadEntry>>,
+    /// Last topology revision pushed through `sync_pads`: the per-frame
+    /// poll compares one integer instead of rebuilding pad entries.
+    pad_revision: Cell<u64>,
+    /// Per-pad inner tab selections, owned here so the derived bindings
+    /// in each block stay writable for the dialog lifetime. Keyed by
+    /// device descriptor, so blocks survive reconnect cycles.
+    pad_system_selections: RefCell<HashMap<String, Store<String>>>,
     closed: Rc<Cell<bool>>,
     status: Store<String>,
     page: Store<String>,
     general_page: Store<String>,
     controllers_page: Store<String>,
     systems_page: Store<String>,
+    gamepads_page: Store<String>,
     exit: Rc<Cell<ExitChoice>>,
     close_prompt: Store<ExitChoice>,
 }
@@ -142,6 +274,8 @@ impl Editor {
         adapter: &crate::SessionAdapter,
         executor: Rc<dyn Executor>,
     ) -> Result<Rc<Self>, String> {
+        let live = adapter.live_pads();
+        let pad_layouts = adapter.pad_layouts();
         let vm = SettingsViewModel::new(
             snapshot.clone(),
             adapter.factories().to_vec(),
@@ -151,18 +285,24 @@ impl Editor {
         )
         .map_err(|error| error.to_string())?;
         let defaults = default_snapshot(adapter.factories());
-        let pad_count = adapter.gamepad_count();
+        let pads = Store::new(
+            pad_entries(live, &pad_layouts, &snapshot.shared.input.gamepad.pad_names),
+            executor.clone(),
+        );
         Ok(Rc::new(Self {
             vm,
             baseline: Rc::new(RefCell::new(snapshot)),
             defaults,
-            pad_count,
+            pads,
+            pad_revision: Cell::new(adapter.pad_topology_revision()),
+            pad_system_selections: RefCell::new(HashMap::new()),
             closed: Rc::new(Cell::new(false)),
             status: Store::new(String::new(), executor.clone()),
             page: Store::new("general".into(), executor.clone()),
             general_page: Store::new("app".into(), executor.clone()),
             controllers_page: Store::new(String::new(), executor.clone()),
             systems_page: Store::new(String::new(), executor.clone()),
+            gamepads_page: Store::new(String::new(), executor.clone()),
             exit: Rc::new(Cell::new(ExitChoice::Editing)),
             close_prompt: Store::new(ExitChoice::Editing, executor.clone()),
             executor,
@@ -193,6 +333,29 @@ impl Editor {
                 .update(|prompt| *prompt = ExitChoice::Editing);
         }
     }
+
+    /// Pad capture is armed while a binding row waits for a press:
+    /// per-pad mapping rows and per-pad shortcut rows. The frame loop
+    /// polls the live gamepad for exactly these cases; keyboard rows keep
+    /// their key-event path. Global shortcut rows take keys only, so they
+    /// never arm the pad poll.
+    pub(crate) fn pad_capture_armed(&self) -> bool {
+        matches!(
+            self.vm.capture.view.get().target,
+            Some(CaptureTarget::PadBinding { .. }) | Some(CaptureTarget::PadShortcut { .. })
+        )
+    }
+
+    /// Complete an armed pad capture with the first pressed button, then
+    /// revalidate so the row leaves its capturing state in one tick.
+    pub(crate) fn apply_captured_pad(&self, button: nerust_input_traits::StandardButton) {
+        self.vm.capture.apply_captured_pad(button);
+        self.validation_status();
+    }
+
+    pub(crate) fn pad_revision(&self) -> u64 {
+        self.pad_revision.get()
+    }
     pub(crate) fn close(&self) {
         self.closed.set(true);
         self.vm.capture.cancel_capture();
@@ -201,15 +364,84 @@ impl Editor {
         self.general_page.close();
         self.controllers_page.close();
         self.systems_page.close();
+        self.gamepads_page.close();
+        self.pads.close();
+        for selection in self.pad_system_selections.borrow().values() {
+            selection.close();
+        }
         self.close_prompt.close();
+    }
+
+    /// Per-pad inner tab selection, owned here so the binding in each
+    /// block outlives the block builder. Keyed by device descriptor, so
+    /// blocks survive reconnect cycles.
+    pub(super) fn pad_system_selection(&self, device: &str) -> Store<String> {
+        let mut selections = self.pad_system_selections.borrow_mut();
+        selections
+            .entry(device.to_string())
+            .or_insert_with(|| Store::new(String::new(), self.executor.clone()))
+            .clone()
+    }
+
+    /// Push the live session pad list into the dialog. Returns true when
+    /// the list changed (blocks rebuild through the pads binding, and a
+    /// dangling outer tab selection falls back to the first live pad).
+    /// Called once per frame while the dialog is open; the revision check
+    /// makes unchanged frames free (no string clones). Layouts ride the
+    /// live device list, so validation caps stay keyed by device; display
+    /// names ride the committed snapshot the connect already wrote (the
+    /// dialog draft predates the connect, so it cannot supply them).
+    /// Live-only rows merge into the draft and the baseline together, so
+    /// the open dialog shows the fresh claim and saving keeps it; the
+    /// merge skips draft-known devices, leaving user edits alone.
+    pub(crate) fn sync_pads(
+        &self,
+        revision: u64,
+        live: Vec<String>,
+        layouts: std::collections::BTreeMap<String, PadLayout>,
+        committed: &SettingsSnapshot,
+    ) -> bool {
+        if revision == self.pad_revision.get() {
+            return false;
+        }
+        self.pad_revision.set(revision);
+        if let Err(error) = self.vm.restore_scope(committed, |draft, live| {
+            adopt_live_pad_rows(draft, live);
+        }) {
+            log::warn!("hotplug pad sync failed: {error}");
+        }
+        adopt_live_pad_rows(&mut self.baseline.borrow_mut(), committed);
+        let live = pad_entries(live, &layouts, &committed.shared.input.gamepad.pad_names);
+        let keys: Vec<String> = live
+            .iter()
+            .map(|entry| format!("pad-{}", entry.device))
+            .collect();
+        let _ = self.pads.update(move |pads| *pads = live);
+        let current = self.gamepads_page.with(|page| page.clone());
+        if !current.is_empty() && !keys.contains(&current) {
+            let next = keys.first().cloned().unwrap_or_default();
+            let _ = self.gamepads_page.update(move |page| *page = next);
+        }
+        true
     }
     fn validation_status(&self) {
         let language = self.vm.general.view.get().language;
+        let layouts: std::collections::BTreeMap<String, nerust_input_traits::PadLayout> =
+            self.pads.with(|pads| {
+                pads.iter()
+                    .map(|entry| (entry.device.clone(), entry.layout))
+                    .collect()
+            });
+        let names: std::collections::BTreeMap<String, String> = self.pads.with(|pads| {
+            pads.iter()
+                .map(|entry| (entry.device.clone(), entry.name.clone()))
+                .collect()
+        });
         let message = self
             .vm
             .finish()
             .err()
-            .map(|validation| issues_text(language, &validation.issues))
+            .map(|validation| issues_text(language, &validation.issues, &layouts, &names))
             .unwrap_or_default();
         let _ = self.status.update(move |status| *status = message);
     }
@@ -236,7 +468,10 @@ impl Editor {
                 let message = match &result {
                     Err(error) => error.clone(),
                     Ok(()) => match vm.finish() {
-                        Err(validation) => issues_text(language, &validation.issues),
+                        Err(validation) => {
+                            let names = &vm.snapshot().shared.input.gamepad.pad_names;
+                            issues_text(language, &validation.issues, &Default::default(), names)
+                        }
                         Ok(_) => String::new(),
                     },
                 };
@@ -279,7 +514,14 @@ impl Editor {
         let result = self
             .vm
             .finish()
-            .map_err(|validation| issues_text(language, &validation.issues))
+            .map_err(|validation| {
+                issues_text(
+                    language,
+                    &validation.issues,
+                    &Default::default(),
+                    &self.vm.snapshot().shared.input.gamepad.pad_names,
+                )
+            })
             .and_then(|snapshot| {
                 apply(snapshot.clone())?;
                 self.baseline.replace(snapshot);
@@ -407,7 +649,15 @@ impl Editor {
                         Ok(()) => {
                             let language = general.view.get().language;
                             match vm.finish() {
-                                Err(validation) => issues_text(language, &validation.issues),
+                                Err(validation) => {
+                                    let names = &vm.snapshot().shared.input.gamepad.pad_names;
+                                    issues_text(
+                                        language,
+                                        &validation.issues,
+                                        &Default::default(),
+                                        names,
+                                    )
+                                }
                                 Ok(_) => String::new(),
                             }
                         }
@@ -659,7 +909,9 @@ impl Editor {
             general_selection: self
                 .general_page
                 .bind(Clone::clone, Some(|page: &mut String, value| *page = value)),
-            controllers_pages: Binding::constant(layout::controllers_pages(self, &capture, &clear)),
+            controllers_pages: Binding::constant(layout::controllers_pages(
+                self, &capture, &clear, &reset,
+            )),
             controllers_selection: self
                 .controllers_page
                 .bind(Clone::clone, Some(|page: &mut String, value| *page = value)),
@@ -667,18 +919,10 @@ impl Editor {
             systems_selection: self
                 .systems_page
                 .bind(Clone::clone, Some(|page: &mut String, value| *page = value)),
-            gamepads_blocks: Binding::constant(layout::gamepads_blocks(
-                self,
-                &capture,
-                &clear,
-                self.pad_count,
-            )),
-            shortcuts_page: layout::shortcuts_page(self, &capture, &clear),
-            shortcuts_resets: Binding::constant(vec![mk_reset(
-                "reset",
-                ResetScope::Shortcuts,
-                self.tr(UiText::ResetScreen),
-            )]),
+            gamepads_blocks: layout::gamepads_blocks(self, &capture, &clear),
+            gamepads_selection: self
+                .gamepads_page
+                .bind(Clone::clone, Some(|page: &mut String, value| *page = value)),
             page: self
                 .page
                 .bind(Clone::clone, Some(|page: &mut String, value| *page = value)),
@@ -754,7 +998,6 @@ impl Editor {
                 tab_general: self.tr(UiText::General),
                 tab_controllers: self.tr(UiText::SectionControllers),
                 tab_gamepads: self.tr(UiText::Gamepads),
-                tab_shortcuts: self.tr(UiText::Shortcuts),
                 tab_notifications: self.tr(UiText::Notifications),
                 tab_advanced: self.tr(UiText::SectionAdvanced),
                 info: self.tr(UiText::NotificationInfo),
@@ -875,7 +1118,6 @@ struct Labels {
     tab_general: Binding<String>,
     tab_controllers: Binding<String>,
     tab_gamepads: Binding<String>,
-    tab_shortcuts: Binding<String>,
     tab_notifications: Binding<String>,
     tab_advanced: Binding<String>,
     info: Binding<String>,
@@ -959,8 +1201,7 @@ struct Presentation {
     systems_pages: Binding<Vec<panechord::Keyed<layout::SystemPage>>>,
     systems_selection: Binding<String>,
     gamepads_blocks: Binding<Vec<panechord::Keyed<layout::GamepadBlock>>>,
-    shortcuts_page: Binding<Vec<Keyed<layout::BindingPage>>>,
-    shortcuts_resets: Binding<Vec<Keyed<layout::ResetRow>>>,
+    gamepads_selection: Binding<String>,
     page: Binding<String>,
     status: Binding<String>,
     confirmation: Binding<bool>,
@@ -1616,11 +1857,6 @@ mod tests {
         );
         assert_eq!(rumble.rumble_strength.get(), 100.0);
         assert_eq!(
-            presentation.controllers_pages.get().len(),
-            editor.vm.inputs().len(),
-            "one controllers page per machine"
-        );
-        assert_eq!(
             presentation.systems_pages.get().len(),
             editor.vm.systems().len(),
             "one system page per machine"
@@ -1629,12 +1865,28 @@ mod tests {
             presentation.gamepads_blocks.get().is_empty(),
             "no backend pads enumerated in tests"
         );
+        let controllers = presentation.controllers_pages.get();
+        assert_eq!(
+            controllers.len(),
+            editor.vm.inputs().len() + 1,
+            "machine pages plus trailing shortcuts"
+        );
+        let shortcuts = controllers
+            .last()
+            .expect("shortcuts page builds")
+            .model
+            .snapshot();
+        assert_eq!(
+            shortcuts.label,
+            editor.tr(UiText::Shortcuts).get(),
+            "trailing tab names the shortcuts"
+        );
         assert!(
-            !presentation
-                .shortcuts_page
+            !shortcuts
+                .key_sections
                 .get()
                 .first()
-                .expect("shortcuts page builds")
+                .expect("shortcuts section builds")
                 .model
                 .snapshot()
                 .rows
@@ -1642,11 +1894,7 @@ mod tests {
                 .is_empty(),
             "shortcuts page exposes rows"
         );
-        assert_eq!(
-            presentation.controllers_pages.get().len(),
-            editor.vm.inputs().len(),
-            "one controllers page per machine"
-        );
+        assert_eq!(shortcuts.resets.len(), 1, "shortcuts carry reset");
         let general = editor.vm.general.view.get();
         assert_eq!(
             app.language

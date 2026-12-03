@@ -35,10 +35,9 @@ impl CaptureViewModel {
     }
 
     pub fn clear_binding(&self, target: &CaptureTarget) -> Result<(), ViewModelError> {
-        // Row-level reset: both columns clear together, so a pad-only
-        // row cannot strand an invisible keyboard twin. Game binding
-        // rows never carry pads, so the pad half is a no-op there.
-        // Per-pad mapping rows clear their own override the same way.
+        // Row-level reset clears the row's own column: the keyboard row
+        // clears the key, a pad row clears that pad's button. Columns
+        // never strand each other because every column has its own row.
         self.clear_columns(target, true, true)
     }
 
@@ -60,7 +59,14 @@ impl CaptureViewModel {
         pad: bool,
     ) -> Result<(), ViewModelError> {
         self.editor.transact(|state| {
-            if key {
+            // Keyboard rows (bindings and global shortcuts) own the key
+            // half; per-pad rows own their pad half.
+            if key
+                && matches!(
+                    target,
+                    CaptureTarget::Binding { .. } | CaptureTarget::Shortcut(_)
+                )
+            {
                 nerust_settings_core::editor::apply_capture_target(state.draft_mut(), target, None);
             }
             // Game binding rows never carry pads: skip the pad half so a
@@ -68,7 +74,7 @@ impl CaptureViewModel {
             if pad
                 && matches!(
                     target,
-                    CaptureTarget::Shortcut(_) | CaptureTarget::PadBinding { .. }
+                    CaptureTarget::PadShortcut { .. } | CaptureTarget::PadBinding { .. }
                 )
             {
                 nerust_settings_core::editor::apply_capture_pad_target(
@@ -119,16 +125,20 @@ impl CaptureViewModel {
 }
 
 /// Prompt copy for one capture target: pad rows name what a press can
-/// claim, game rows with no keyboard connected name the dpad twin,
-/// everything else keeps the shared prompt. Pure over presence flags so
-/// both the viewmodel and the Android edge share one home; the viewmodel
-/// projection keeps the shared prompt until presence plumbing arrives.
+/// claim, per-pad shortcut rows do the same for their own pad, game rows
+/// with no keyboard connected name the dpad twin, everything else keeps
+/// the shared prompt. Pure over presence flags so both the viewmodel and
+/// the Android edge share one home; the viewmodel projection keeps the
+/// per-target prompt without presence plumbing.
 pub fn prompt_for(
     target: &CaptureTarget,
     keyboards_present: bool,
     gamepads_present: bool,
 ) -> UiText {
-    if matches!(target, CaptureTarget::PadBinding { .. }) {
+    if matches!(
+        target,
+        CaptureTarget::PadBinding { .. } | CaptureTarget::PadShortcut { .. }
+    ) {
         UiText::CapturePromptPad
     } else if matches!(target, CaptureTarget::Binding { .. })
         && !keyboards_present
@@ -142,13 +152,17 @@ pub fn prompt_for(
 
 fn project_view(state: &super::EditorState) -> CaptureStateView {
     let i18n = super::state::display_i18n(state);
+    let prompt = state.capture_target.as_ref().map(|target| {
+        i18n.text(match target {
+            CaptureTarget::PadBinding { .. } | CaptureTarget::PadShortcut { .. } => {
+                UiText::CapturePromptPad
+            }
+            CaptureTarget::Shortcut(_) | CaptureTarget::Binding { .. } => UiText::CapturePrompt,
+        })
+    });
     CaptureStateView {
         target: state.capture_target.clone(),
-        prompt: state
-            .capture_target
-            .as_ref()
-            .map(|_| i18n.text(UiText::CapturePrompt))
-            .unwrap_or_default(),
+        prompt: prompt.unwrap_or_default(),
     }
 }
 
@@ -196,7 +210,7 @@ mod tests {
         use super::{UiText, prompt_for};
         let pad = CaptureTarget::PadBinding {
             system: Box::new(TestSystemId),
-            pad: 0,
+            pad: "pad-a".to_string(),
             attachment: "a".to_string(),
             control: "b".to_string(),
         };
@@ -215,6 +229,16 @@ mod tests {
         assert_eq!(prompt_for(&game, false, false), UiText::CapturePrompt);
         let shortcut = CaptureTarget::Shortcut(ShortcutAction::TogglePause);
         assert_eq!(prompt_for(&shortcut, false, true), UiText::CapturePrompt);
+        assert_eq!(prompt_for(&shortcut, true, false), UiText::CapturePrompt);
+        assert_eq!(prompt_for(&shortcut, false, false), UiText::CapturePrompt);
+        let pad_shortcut = CaptureTarget::PadShortcut {
+            pad: "pad-a".to_string(),
+            action: ShortcutAction::TogglePause,
+        };
+        assert_eq!(
+            prompt_for(&pad_shortcut, false, false),
+            UiText::CapturePromptPad
+        );
     }
 
     #[test]

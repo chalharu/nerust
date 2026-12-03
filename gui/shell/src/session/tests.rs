@@ -608,6 +608,157 @@ fn rebuild_replaces_peripherals_and_input_mapping_together() {
 }
 
 #[test]
+fn fresh_pad_claims_live_free_player_one_on_connect() {
+    use crate::session::test_util::test_session;
+
+    // The reported swap: pad A drives Player 1, disconnects, then pad B
+    // connects with no row and takes Player 1 without opening the dialog.
+    let mut session = test_session();
+    session.note_pad_connected(11, "pad-a", None);
+    assert_eq!(slot_of(&session, "pad-a"), Some(0));
+    session.note_pad_disconnected(11);
+    session.note_pad_connected(12, "pad-b", None);
+    assert_eq!(
+        slot_of(&session, "pad-b"),
+        Some(0),
+        "fresh pad inherits free P1"
+    );
+    // The offline holder keeps its row (it resumes P1 only when free).
+    assert_eq!(slot_of(&session, "pad-a"), Some(0));
+    // Swap back: the old pad rejoins onto the taken slot, yields, and
+    // claims the free Player 2 instead of double-driving Player 1.
+    session.note_pad_connected(11, "pad-a", None);
+    assert_eq!(
+        slot_of(&session, "pad-a"),
+        Some(1),
+        "rejoining pad yields to live P1"
+    );
+    assert_eq!(slot_of(&session, "pad-b"), Some(0));
+}
+
+#[test]
+fn second_live_pad_claims_player_two_and_third_parks() {
+    use crate::session::test_util::test_session;
+
+    let mut session = test_session();
+    session.note_pad_connected(11, "pad-a", None);
+    session.note_pad_connected(12, "pad-b", None);
+    assert_eq!(
+        slot_of(&session, "pad-b"),
+        Some(1),
+        "P1 held, second pad takes P2"
+    );
+    session.note_pad_connected(13, "pad-c", None);
+    assert_eq!(
+        slot_of(&session, "pad-c"),
+        None,
+        "both players held, third pad parks"
+    );
+}
+
+#[test]
+fn explicitly_slotted_newcomer_never_shifts_on_connect() {
+    use crate::session::test_util::test_session;
+
+    let mut session = test_session();
+    // Park pad A's row explicitly and pre-slot pad B's future row to
+    // Player 2: the parked row re-claims free P1 on connect, while the
+    // slotted row never shifts.
+    let mut next = (*session.settings_snapshot()).clone();
+    next.shared
+        .input
+        .gamepad
+        .pad_ports
+        .insert("pad-a".to_string(), Default::default());
+    next.shared.input.gamepad.pad_ports.insert(
+        "pad-b".to_string(),
+        nerust_settings_core::model::input::PadPort {
+            slot: Some(1),
+            ..Default::default()
+        },
+    );
+    session.apply_settings(next).expect("pre-slot applies");
+    session.note_pad_connected(11, "pad-a", None);
+    assert_eq!(slot_of(&session, "pad-a"), Some(0));
+    session.note_pad_connected(12, "pad-b", None);
+    assert_eq!(slot_of(&session, "pad-b"), Some(1));
+}
+
+fn slot_of(session: &crate::session::SessionHandle, device: &str) -> Option<usize> {
+    session
+        .settings_snapshot()
+        .shared
+        .input
+        .gamepad
+        .pad_ports
+        .get(device)
+        .and_then(|port| port.slot)
+}
+
+#[test]
+fn device_rows_survive_disconnect_cycles_regardless_of_order() {
+    use crate::session::test_util::test_session;
+
+    // Rows key on the physical device, not the connect order: B connects
+    // first and claims P1, A follows into P2. A full disconnect cycle in
+    // the opposite order must restore the same rows, not reshuffle them.
+    let mut session = test_session();
+    session.note_pad_connected(12, "pad-b", None);
+    session.note_pad_connected(11, "pad-a", None);
+    assert_eq!(session.live_pads(), vec!["pad-b", "pad-a"]);
+    assert_eq!(slot_of(&session, "pad-b"), Some(0));
+    assert_eq!(slot_of(&session, "pad-a"), Some(1));
+    session.note_pad_disconnected(12);
+    session.note_pad_disconnected(11);
+    session.note_pad_connected(11, "pad-a", None);
+    session.note_pad_connected(12, "pad-b", None);
+    assert_eq!(slot_of(&session, "pad-b"), Some(0));
+    assert_eq!(slot_of(&session, "pad-a"), Some(1));
+}
+
+#[test]
+fn primary_pad_source_skips_offline_device_rows() {
+    use crate::session::test_util::test_session;
+
+    // Pad A holds a stale Player-1 row but is offline (swapped out);
+    // pad B drives Player 1 live. Opaque winit keys must resolve to
+    // the live pad, never the offline device entry.
+    let mut session = test_session();
+    session.note_pad_connected(11, "pad-a", None);
+    session.note_pad_disconnected(11);
+    session.note_pad_connected(12, "pad-b", None);
+    assert_eq!(
+        session.primary_pad_source(),
+        Some(session.pad_source_for(12)),
+        "winit keys follow the live P1 pad"
+    );
+}
+
+#[test]
+fn motion_requested_tracks_cartridge_demand_not_handle_presence() {
+    use nerust_core_traits::peripheral::accelerometer_channel;
+
+    let mut session = test_session();
+    assert!(!session.motion_requested(), "no peripheral handle, no poll");
+    let (handle, port) = accelerometer_channel();
+    session
+        .emu
+        .runtime
+        .as_mut()
+        .unwrap()
+        .host_peripherals
+        .accelerometer = Some(handle);
+    assert!(!session.motion_requested(), "handle alone polls nothing");
+    port.set_requested(true);
+    assert!(
+        session.motion_requested(),
+        "MBC7-style demand arms the poll"
+    );
+    port.set_requested(false);
+    assert!(!session.motion_requested(), "unload disarms the poll");
+}
+
+#[test]
 fn failed_rebuild_restores_input_peripherals_and_running_state() {
     use nerust_core_traits::peripheral::{AccelerationSample, accelerometer_channel};
     use nerust_input_traits::{AttachmentId, ControlId, DigitalControlId};

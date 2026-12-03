@@ -151,11 +151,16 @@ pub struct PadGuid(pub [u8; 16]);
 /// hidraw) and push edges (Android JNI) construct the same enum, so the
 /// session owns exactly one entry point per direction.
 /// No serde: session-internal events, never wire DTOs (the workspace
-/// serde lacks `alloc`, and `Connected` carries an owned descriptor).
+/// serde lacks `alloc`, and `Connected` carries owned strings).
 #[derive(Debug, Clone, PartialEq)]
 pub enum GamepadEvent {
     Connected {
+        /// Stable identity key: hyphenated uppercase UUID (or legacy name) on desktop,
+        /// Kotlin descriptor on Android. Suffixed per unit on collisions.
         descriptor: String,
+        /// Human-readable display name for settings rows. `None` when the
+        /// producer has none handy (Android resolves names separately).
+        name: Option<String>,
     },
     Disconnected,
     Button {
@@ -177,6 +182,43 @@ pub enum GamepadEvent {
 pub struct GamepadMotion {
     pub gyro: [f32; 3],
     pub accel: [f32; 3],
+}
+
+/// Cartridge acceleration bound, g. Producers clamp to it; the session
+/// never does (single home for the desktop bound; the Android bridge
+/// enforces the same value from its generated contract).
+pub const CARTRIDGE_ACCEL_MAX_G: f32 = 8.0;
+
+/// Squeeze level completing a trigger capture: a deliberate pull, well
+/// below gameplay press bands but far above the noise floor.
+pub const TRIGGER_CAPTURE_LEVEL: f32 = 0.5;
+
+/// Face-button naming by vendor. Positions stay canonical for bindings;
+/// only the displayed glyph follows the pad in hand. HID-owned: vendors
+/// live at the input seam so settings never names USB ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PadLayout {
+    Sony,
+    Nintendo,
+    /// Xbox diamond; also the fallback for unknown vendors.
+    #[default]
+    Xbox,
+}
+
+/// USB vendor ids that select a naming diamond.
+pub const SONY_VENDOR_ID: u16 = 0x054C;
+pub const NINTENDO_VENDOR_ID: u16 = 0x057E;
+
+impl PadLayout {
+    /// Vendor to naming. Unknown or absent VIDs fall back to Xbox, the
+    /// most common PC-pad diamond.
+    pub fn for_vendor(vendor: Option<u16>) -> Self {
+        match vendor {
+            Some(SONY_VENDOR_ID) => Self::Sony,
+            Some(NINTENDO_VENDOR_ID) => Self::Nintendo,
+            _ => Self::Xbox,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -228,6 +270,18 @@ mod tests {
             Some(StandardButton::South)
         );
         assert_eq!(StandardButton::with_abstract(A::Axis1X), None);
+    }
+
+    #[test]
+    fn layout_for_vendor_pins_sony_nintendo_and_fallback() {
+        assert_eq!(PadLayout::for_vendor(Some(SONY_VENDOR_ID)), PadLayout::Sony);
+        assert_eq!(
+            PadLayout::for_vendor(Some(NINTENDO_VENDOR_ID)),
+            PadLayout::Nintendo
+        );
+        assert_eq!(PadLayout::for_vendor(Some(0x1234)), PadLayout::Xbox);
+        assert_eq!(PadLayout::for_vendor(None), PadLayout::Xbox);
+        assert_eq!(PadLayout::default(), PadLayout::Xbox);
     }
 
     #[test]

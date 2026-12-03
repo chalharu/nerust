@@ -390,12 +390,12 @@ mod tests {
         settings.input.shortcuts.keyboard.push(ShortcutBinding {
             action: ShortcutAction::SaveActiveSlot,
             key: Some(Key::F5),
-            pad: None,
+            pads: Default::default(),
         });
         settings.input.shortcuts.keyboard.push(ShortcutBinding {
             action: ShortcutAction::Reset,
             key: Some(Key::F5),
-            pad: None,
+            pads: Default::default(),
         });
         let conflicts = conflicting_keys(&settings, &single_port_topology(), &TestSysId);
         let labels = &conflicts[&Key::F5];

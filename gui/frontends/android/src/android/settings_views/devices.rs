@@ -12,7 +12,7 @@ use nerust_settings_core::i18n::UiText;
 use super::wire::{
     GamepadInfo, KeyboardInfo, PLAYER_PORTS, RowWire, SectionWire, bare_member, button_row,
     capture_open, capture_row, choice_row, devices_id, encode_target, group_row, header_row,
-    info_row, live_for_rank, player_id, player_label, target_row_key, toggle_row, types_id,
+    info_row, live_for_device, player_id, player_label, target_row_key, toggle_row, types_id,
 };
 use nerust_settings_core::i18n::I18n;
 
@@ -34,7 +34,7 @@ pub(super) fn build_player_sections(
         let devices_id = devices_id(port);
         let types_id = types_id(index);
         let label = player_label(index, i18n);
-        let names = port_member_names(port, snapshot, keyboards, gamepads, pad_order, i18n);
+        let names = port_member_names(port, snapshot, keyboards, gamepads, i18n);
         sections.push(SectionWire {
             id: player_id.clone(),
             label: label.clone(),
@@ -121,15 +121,13 @@ pub(super) fn build_player_sections(
 /// Display names for a port in set order: keyboards from the port device
 /// set plus gamepads from the pad-port table. Unknown members fall back
 /// to a generic label so a stale id never renders blank. Gamepad names
-/// resolve by connection-order index (Pad N = Nth connected pad); an
-/// assigned but disconnected pad keeps its `Pad N` label so the
-/// assignment stays visible.
+/// resolve by device descriptor; an assigned but disconnected pad keeps
+/// its name so the assignment stays visible.
 pub(super) fn port_member_names(
     port: &str,
     snapshot: &SettingsSnapshot,
     keyboards: &[KeyboardInfo],
     gamepads: &[GamepadInfo],
-    pad_order: &[String],
     i18n: I18n,
 ) -> Vec<String> {
     // Effective members only: rows render solely while the terminal
@@ -162,12 +160,12 @@ pub(super) fn port_member_names(
         .unwrap_or_default();
     let port_index = PLAYER_PORTS.iter().position(|known| *known == port);
     if let Some(port_index) = port_index {
-        // Rank-indexed like the session commit path: the live list
+        // Device-keyed like the session commit path: the live list
         // compacts on disconnect, so a live position would name the
         // wrong pad after a reconnect cycle.
-        for (rank, pad) in snapshot.shared.input.gamepad.pad_ports.iter().enumerate() {
+        for (device, pad) in snapshot.shared.input.gamepad.pad_ports.iter() {
             if pad.slot == Some(port_index)
-                && let Some(info) = live_for_rank(gamepads, pad_order, rank)
+                && let Some(info) = live_for_device(gamepads, device)
             {
                 names.push(info.name.clone());
             }
@@ -179,7 +177,7 @@ pub(super) fn port_member_names(
 /// Reserved slot holding a disconnected pad: restores on reconnect, so
 /// the radio ("no pad assigned") never lies about it. Connected branch only:
 /// the empty branch returns before the radio and restores silently.
-fn stale_slot(port_index: Option<usize>, snapshot: &SettingsSnapshot) -> Option<usize> {
+fn stale_slot(port_index: Option<usize>, snapshot: &SettingsSnapshot) -> Option<String> {
     port_index.and_then(|port_index| {
         snapshot
             .shared
@@ -187,7 +185,8 @@ fn stale_slot(port_index: Option<usize>, snapshot: &SettingsSnapshot) -> Option<
             .gamepad
             .pad_ports
             .iter()
-            .position(|pad| pad.slot == Some(port_index))
+            .find(|(_, pad)| pad.slot == Some(port_index))
+            .map(|(device, _)| device.clone())
     })
 }
 
@@ -348,25 +347,25 @@ fn gamepad_rows(
         return rows;
     }
     rows.push(header_row(i18n.text(UiText::Gamepads)));
-    // Radio over the connected pads, valued by stable rank: one player,
-    // one pad. The none choice parks every pad for this player, so it
-    // never reads as "this port has none" the way a disconnected state
-    // does. Values are ranks (the session commit index), never live
-    // positions, so a reconnect cycle cannot redirect the assignment.
-    let mut pad_choices: Vec<(Option<usize>, String)> =
+    // Radio over the connected pads, valued by device descriptor: one
+    // player, one pad. The none choice parks every pad for this player,
+    // so it never reads as "this port has none" the way a disconnected
+    // state does. Values are descriptors (not live positions), so a
+    // reconnect cycle cannot redirect the assignment.
+    let mut pad_choices: Vec<(Option<String>, String)> =
         vec![(None, i18n.text(UiText::NotAssigned))];
-    for (rank, descriptor) in pad_order.iter().enumerate() {
+    for descriptor in pad_order {
         if let Some(info) = gamepads
             .iter()
             .find(|info| bare_member(&info.member) == *descriptor)
         {
-            pad_choices.push((Some(rank), info.name.clone()));
+            pad_choices.push((Some(descriptor.clone()), info.name.clone()));
         }
     }
-    let assigned: Option<usize> = stale_slot(port_index, snapshot)
+    let assigned: Option<String> = stale_slot(port_index, snapshot)
         // Disconnected assigned pads hide: the radio only names
         // connected pads, and the stale slot restores on reconnect.
-        .filter(|rank| live_for_rank(gamepads, pad_order, *rank).is_some());
+        .filter(|device| live_for_device(gamepads, device).is_some());
     rows.push(choice_row(
         &format!("{devices_id}.gamepad"),
         i18n.text(UiText::GamepadDevice),
@@ -395,16 +394,16 @@ fn gear_rows(
     i18n: I18n,
 ) -> Vec<RowWire> {
     let mut rows = Vec::new();
-    // Rank-indexed like the radio and the session commit path: the live
-    // list compacts on disconnect, so live positions would gear into a
-    // stranger pad's screen after a reconnect cycle.
-    for (rank, descriptor) in pad_order.iter().enumerate() {
+    // Descriptor-keyed like the radio and the session commit path: the
+    // live list compacts on disconnect, so live positions would gear
+    // into a stranger pad's screen after a reconnect cycle.
+    for descriptor in pad_order {
         let entry_slot: Option<usize> = snapshot
             .shared
             .input
             .gamepad
             .pad_ports
-            .get(rank)
+            .get(descriptor)
             .and_then(|pad| pad.slot);
         let assigned_here = entry_slot.is_some_and(|slot| Some(slot) == port_index)
             || (entry_slot.is_none() && port_index == Some(0));
@@ -426,10 +425,10 @@ fn gear_rows(
             i18n.text(UiText::DescGamepadGear)
         };
         rows.push(group_row(
-            &format!("{devices_id}.pad{}", rank + 1),
+            &format!("{devices_id}.pad.{descriptor}"),
             info.name.clone(),
             gear_description,
-            &format!("pad.{}", rank + 1),
+            &format!("pad.{descriptor}"),
         ));
     }
     rows

@@ -2,7 +2,7 @@
 //! capability reporting. Push edges (Android JNI) and poll readers
 //! (gilrs, hidraw) meet here, so the session never depends on a backend.
 
-use super::source::GamepadEvent;
+use super::source::{GamepadEvent, GamepadMotion};
 
 /// One polled batch item: the reader-local device id plus the event.
 /// Device ids are frontend-assigned (`i32`, matching the session map);
@@ -19,6 +19,16 @@ pub trait PollSource {
     fn poll(&mut self) -> Vec<DeviceEvent>;
 }
 
+/// Motion sample source, at most one IMU frame per poll. The session keeps
+/// the latest sample only, so producers never queue: return `None` when no
+/// new sample arrived since the last poll. gilrs exposes no IMU on any OS,
+/// so desktop motion producers are platform readers (GameController
+/// profile on macOS, raw-HID readers elsewhere); Android feeds its sensor
+/// through the menu lane instead.
+pub trait MotionSource {
+    fn poll_motion(&mut self) -> Option<GamepadMotion>;
+}
+
 /// Rumble output sink, one per backend. Intensity is normalized 0.0-1.0
 /// per motor; backends without a motor report it via [`Capability`].
 /// Single-sink backends (one console-global vibrator) collapse the
@@ -30,7 +40,7 @@ pub trait RumbleSink {
 }
 
 /// Per-device capability flags. Motion comes from the IMU reader only;
-/// rumble is absent on backends without force feedback (e.g. macOS).
+/// rumble is absent on backends without force feedback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capability {
     pub rumble: bool,
@@ -79,7 +89,24 @@ impl RumbleSink for FakeSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::{GamepadAxis, StandardButton};
+    use crate::source::{GamepadAxis, GamepadMotion, StandardButton};
+
+    /// Inline replay stub: the shared fake stays poll-only, so the one
+    /// motion test owns its two-sample script locally.
+    #[derive(Debug, Default)]
+    struct ReplayMotion {
+        samples: Vec<GamepadMotion>,
+    }
+
+    impl MotionSource for ReplayMotion {
+        fn poll_motion(&mut self) -> Option<GamepadMotion> {
+            if self.samples.is_empty() {
+                None
+            } else {
+                Some(self.samples.remove(0))
+            }
+        }
+    }
 
     #[test]
     fn fake_source_drains_in_order() {
@@ -88,6 +115,7 @@ mod tests {
                 device: 7,
                 event: GamepadEvent::Connected {
                     descriptor: "pad:a".to_string(),
+                    name: None,
                 },
             },
             DeviceEvent {
@@ -123,5 +151,19 @@ mod tests {
         assert_eq!(sink.calls, vec![(7, 0.0, 1.0)]);
         assert!(sink.capability(7).rumble);
         assert!(!sink.capability(7).motion);
+    }
+
+    #[test]
+    fn fake_motion_source_replays_one_sample_per_poll() {
+        let sample = |x: f32| GamepadMotion {
+            gyro: [0.0; 3],
+            accel: [x, 0.0, 0.0],
+        };
+        let mut source = ReplayMotion {
+            samples: vec![sample(1.0), sample(-1.0)],
+        };
+        assert_eq!(source.poll_motion().map(|m| m.accel[0]), Some(1.0));
+        assert_eq!(source.poll_motion().map(|m| m.accel[0]), Some(-1.0));
+        assert_eq!(source.poll_motion(), None, "scripted samples run out");
     }
 }

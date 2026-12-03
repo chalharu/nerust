@@ -6,9 +6,13 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 import android.view.InputDevice
 import android.view.Surface as AndroidSurface
 import kotlin.math.roundToInt
@@ -71,17 +75,27 @@ class SensorController(
 
     fun onWindowFocusChanged(hasFocus: Boolean) {
         windowHasFocus = hasFocus
-        if (hasFocus) {
-            updateMotionRegistration()
+        refreshPeripherals()
+    }
+
+    /** Re-evaluate motion/rumble gating against current focus. Called
+     * after every transition that can move key focus without touching
+     * the activity callback: capture popup show/dismiss and its focus
+     * transfers (drawer open/close included). Idempotent: registration
+     * and vibrator engage skip unchanged states. */
+    fun refreshPeripherals() {
+        updateMotionRegistration()
+        if (hasInputFocus()) {
             applyRumble()
         } else {
-            updateMotionRegistration()
             cancelRumble()
         }
     }
 
     fun onPause() {
         activityResumed = false
+        stretchHandler.removeCallbacks(stretchCancel)
+        stretchPosted = false
         updateMotionRegistration()
         cancelRumble()
     }
@@ -106,6 +120,12 @@ class SensorController(
                 "handset", "controller" -> rumbleTarget
                 else -> "auto"
             }
+        Log.i(
+            TAG,
+            "configure motion=$motionEnabled rumble=$rumbleEnabled " +
+                "strength=$rumbleStrengthPercent target=$rumbleTarget " +
+                "resumed=$activityResumed focus=$windowHasFocus interactive=${hasInputFocus()}",
+        )
         updateMotionRegistration()
         applyRumble()
     }
@@ -134,7 +154,7 @@ class SensorController(
     private fun updateMotionRegistration() {
         if (!::sensorManager.isInitialized) return
         val shouldRegister =
-            activityResumed && windowHasFocus && motionEnabled && accelerometer != null
+            activityResumed && hasInputFocus() && motionEnabled && accelerometer != null
         if (shouldRegister == sensorRegistered) return
         if (shouldRegister) {
             sensorRegistered =
@@ -143,10 +163,17 @@ class SensorController(
                     accelerometer,
                     SensorManager.SENSOR_DELAY_GAME,
                 )
+            Log.i(TAG, "accelerometer registered=$sensorRegistered")
             if (!sensorRegistered) activity.forwardCartridgeAcceleration(0f, 0f)
         } else {
             sensorManager.unregisterListener(this)
             sensorRegistered = false
+            Log.i(
+                TAG,
+                "accelerometer unregistered " +
+                    "resumed=$activityResumed focus=$windowHasFocus " +
+                    "motion=$motionEnabled sensor=${accelerometer != null}",
+            )
             activity.forwardCartridgeAcceleration(0f, 0f)
             // Drop the quantize cache: the next registration's first
             // sample must cross even if the device never moved.
@@ -174,6 +201,9 @@ class SensorController(
         val qx = quantizeAcceleration(sample[0])
         val qy = quantizeAcceleration(sample[1])
         if (qx == lastAccelX && qy == lastAccelY) return
+        if (lastAccelX.isNaN()) {
+            Log.i(TAG, "accelerometer streaming first=($qx, $qy)")
+        }
         lastAccelX = qx
         lastAccelY = qy
         activity.forwardCartridgeAcceleration(qx, qy)
@@ -184,13 +214,34 @@ class SensorController(
     private fun applyRumble() {
         val scaledIntensity =
             rumbleIntensity * rumbleStrengthPercent / 100
-        val vibrator =
-            if (activityResumed && windowHasFocus && rumbleEnabled && scaledIntensity > 0) {
+        val (vibrator, source) =
+            if (activityResumed && hasInputFocus() && rumbleEnabled && scaledIntensity > 0) {
                 selectVibrator()
             } else {
-                null
+                null to "off"
             }
         if (vibrator == null || !vibrator.hasVibrator()) {
+            stretchHandler.removeCallbacks(stretchCancel)
+            stretchPosted = false
+            cancelRumble()
+            return
+        }
+        if (scaledIntensity == 0) {
+            // Stretch sub-perceptual pulses: phone motors need spin-up
+            // time a 30 ms game tick never gives them, so an engaged
+            // rumble holds for at least MIN_ON_MS instead of stopping
+            // the instant the bit clears. Gamepad motors render the raw
+            // edges; this only lengthens what a handset would drop.
+            if (activeRumbleVibrator != null && !stretchPosted &&
+                SystemClock.uptimeMillis() < stretchUntil
+            ) {
+                stretchPosted = true
+                stretchHandler.postDelayed(
+                    stretchCancel,
+                    stretchUntil - SystemClock.uptimeMillis(),
+                )
+                return
+            }
             cancelRumble()
             return
         }
@@ -201,16 +252,27 @@ class SensorController(
                 VibrationEffect.DEFAULT_AMPLITUDE
             }
         if (activeRumbleVibrator === vibrator && activeRumbleAmplitude == amplitude) return
+        stretchHandler.removeCallbacks(stretchCancel)
+        stretchPosted = false
         cancelRumble()
-        vibrator.vibrate(
-            VibrationEffect.createWaveform(
-                longArrayOf(1_000L),
-                intArrayOf(amplitude),
-                0,
-            ),
-        )
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "rumble engage amplitude=$amplitude target=$rumbleTarget via=$source")
+        }
+        try {
+            vibrator.vibrate(
+                VibrationEffect.createWaveform(
+                    longArrayOf(1_000L),
+                    intArrayOf(amplitude),
+                    0,
+                ),
+            )
+        } catch (error: Exception) {
+            Log.w(TAG, "rumble vibrate failed via=$source", error)
+            return
+        }
         activeRumbleVibrator = vibrator
         activeRumbleAmplitude = amplitude
+        stretchUntil = SystemClock.uptimeMillis() + MIN_ON_MS
     }
 
     private fun cancelRumble() {
@@ -219,11 +281,11 @@ class SensorController(
         activeRumbleAmplitude = 0
     }
 
-    private fun selectVibrator(): Vibrator? =
+    private fun selectVibrator(): Pair<Vibrator?, String> =
         when (rumbleTarget) {
-            "handset" -> handsetVibrator()
-            "controller" -> controllerVibrator()
-            else -> controllerVibrator() ?: handsetVibrator()
+            "handset" -> handsetVibrator() to "handset"
+            "controller" -> controllerVibrator() to "controller"
+            else -> controllerVibrator()?.let { it to "controller" } ?: (handsetVibrator() to "handset")
         }
 
     @Suppress("DEPRECATION")
@@ -236,13 +298,57 @@ class SensorController(
 
     @Suppress("DEPRECATION")
     private fun controllerVibrator(): Vibrator? {
-        val device = lastControllerDeviceId?.let(InputDevice::getDevice) ?: return null
+        val deviceId = lastControllerDeviceId
+        if (deviceId == null) {
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "controller vibrator: no controller device id seen yet")
+            }
+            return null
+        }
+        val device = InputDevice.getDevice(deviceId)
+        if (device == null) {
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "controller vibrator: device gone")
+            }
+            return null
+        }
         val vibrator =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 device.vibratorManager.defaultVibrator
             } else {
                 device.vibrator
             }
-        return vibrator.takeIf(Vibrator::hasVibrator)
+        if (!vibrator.hasVibrator()) {
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "controller vibrator: device reports no vibrator")
+            }
+            return null
+        }
+        return vibrator
+    }
+
+    /**
+     * App-level interactivity for motion/rumble gating: the activity
+     * window holds key focus in touch play, while the invisible
+     * gamepad-input capture window holds it whenever a pad is
+     * connected (the activity window is deliberately unfocusable
+     * then). Either counts; backgrounding clears both via onPause.
+     */
+    private fun hasInputFocus(): Boolean =
+        windowHasFocus || activity.chromeManager.isGamepadInputFocused()
+
+    /** Minimum on-time for one rumble engagement. */
+    private var stretchUntil: Long = 0
+    private var stretchPosted: Boolean = false
+    private val stretchHandler = Handler(Looper.getMainLooper())
+    private val stretchCancel =
+        Runnable {
+            stretchPosted = false
+            applyRumble()
+        }
+
+    companion object {
+        private const val TAG = "SensorController"
+        private const val MIN_ON_MS = 120L
     }
 }

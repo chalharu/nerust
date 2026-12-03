@@ -19,8 +19,8 @@ use super::pads::build_pad_sections;
 use super::vm::{VmDeps, build_vm};
 use super::wire::{
     CaptureSlot, CaptureWire, GamepadInfo, KeyboardInfo, PLAYER_PORTS, RowWire, SectionWire,
-    ViewPayload, button_row, capture_row, choice_row, encode_target, group_row, header_row,
-    info_row, number_row, player_id, player_label, target_row_key, toggle_row,
+    ViewPayload, bare_member, button_row, capture_row, choice_row, encode_target, group_row,
+    header_row, info_row, number_row, player_id, player_label, target_row_key, toggle_row,
 };
 use crate::bridge_contract::SETTINGS_SCHEMA_VERSION;
 use nerust_settings_core::i18n::I18n;
@@ -45,13 +45,45 @@ pub(crate) struct Projection<'a> {
 /// Text resolves in the display language; the view model only carries kinds.
 /// Owned here (sole caller is `project_payload` below), so transport stays
 /// free of the view-model dependency.
-pub(super) fn draft_issues(vm: &SettingsViewModel, i18n: I18n) -> Vec<String> {
+pub(super) fn draft_issues(
+    vm: &SettingsViewModel,
+    i18n: I18n,
+    gamepads: &[GamepadInfo],
+) -> Vec<String> {
+    use nerust_gui_viewmodel::settings::ValidationIssueKind;
     match vm.finish() {
         Ok(_) => Vec::new(),
         Err(state) => state
             .issues
             .iter()
-            .map(|issue| issue.message(i18n.language()))
+            .map(|issue| match &issue.kind {
+                ValidationIssueKind::PadConflict {
+                    pad,
+                    button,
+                    labels,
+                } => {
+                    let vendor = gamepads
+                        .iter()
+                        .find(|info| super::wire::bare_member(&info.member) == *pad)
+                        .and_then(|info| info.vendor_id);
+                    let layout = nerust_input_traits::PadLayout::for_vendor(vendor);
+                    let name = vm
+                        .snapshot()
+                        .shared
+                        .input
+                        .gamepad
+                        .pad_names
+                        .get(pad)
+                        .cloned()
+                        .unwrap_or_else(|| pad.clone());
+                    format!(
+                        "{name}: {}: {}",
+                        nerust_settings_core::labels::pad_cap(*button, layout),
+                        labels.join(", ")
+                    )
+                }
+                _ => issue.message(i18n.language()),
+            })
             .collect(),
     }
 }
@@ -68,7 +100,7 @@ pub(super) fn project_payload(
     ViewPayload {
         schema_version: SETTINGS_SCHEMA_VERSION,
         sections: build_sections(vm, snapshot, truth),
-        issues: draft_issues(vm, truth.i18n),
+        issues: draft_issues(vm, truth.i18n, truth.gamepads),
         capture: capture.as_ref().map(|(target, prompt)| CaptureWire {
             target: encode_target(target),
             prompt: prompt.clone(),
@@ -708,7 +740,7 @@ fn overlay_detail_section(
 /// with one capture row per binding. The keyboard block shows only while
 /// a keyboard is connected (keyboards are hot-pluggable like pads now);
 /// every connected pad gets its own `Gamepad (name)` block showing only
-/// its pad column. Capture accepts either input from any row and lands
+/// that pad's column. Capture accepts either input from any row and lands
 /// it in the matching column; Clear on a row clears only that row's
 /// column. With neither device connected, an empty-state row explains
 /// itself instead of opening a dead prompt. Fullscreen and debugger are
@@ -757,29 +789,36 @@ fn shortcuts_section(
                 &format!("controls.{}.kbd", target_row_key(capture)),
                 label.clone(),
                 String::new(),
-                shortcut_binding_text(snapshot, capture, i18n, false),
+                shortcut_binding_text(snapshot, capture, i18n, None),
                 target,
             ));
         }
     }
-    // One shared pad block: the pad column is global (one button per
-    // action across all pads), so per-pad blocks would show N copies of
-    // the same value. The block lists every connected pad by name; capture
-    // from any row accepts any pad's button.
-    if !gamepads.is_empty() {
-        let names: Vec<_> = gamepads.iter().map(|info| info.name.clone()).collect();
+    // One block per connected pad: the pad column is per-device now, so
+    // each pad shows and captures its own buttons. Capture from a row
+    // lands in that pad's column; Clear clears only that row's column.
+    for info in gamepads {
+        let device = bare_member(&info.member);
+        let layout = nerust_input_traits::PadLayout::for_vendor(info.vendor_id);
         rows.push(header_row(format!(
             "{} ({})",
             i18n.text(UiText::GamepadDevice),
-            names.join(", ")
+            info.name
         )));
-        for (label, target, capture) in &actions {
+        for (label, _, target) in &actions {
+            let Some(action) = target.action() else {
+                continue;
+            };
+            let target = CaptureTarget::PadShortcut {
+                pad: device.to_string(),
+                action,
+            };
             rows.push(capture_row(
-                &format!("controls.{}.pad", target_row_key(capture)),
+                &format!("controls.{}.pad.{device}", target_row_key(&target)),
                 label.clone(),
                 String::new(),
-                shortcut_binding_text(snapshot, capture, i18n, true),
-                target,
+                shortcut_binding_text(snapshot, &target, i18n, Some(layout)),
+                &encode_target(&target),
             ));
         }
     }
@@ -805,20 +844,19 @@ fn shortcuts_section(
     }
 }
 
-/// One column of one shortcut binding for the per-device rows: the key
-/// column or the pad column, Unbound when empty.
+/// One column of one shortcut binding: the key column (`None`) or one
+/// pad's column with that pad's naming diamond, Unbound when empty.
 fn shortcut_binding_text(
     snapshot: &SettingsSnapshot,
     target: &CaptureTarget,
     i18n: I18n,
-    pad: bool,
+    layout: Option<nerust_input_traits::PadLayout>,
 ) -> String {
-    let label = if pad {
-        nerust_settings_core::editor::current_pad_binding(snapshot, target)
-            .map(|button| nerust_settings_core::labels::pad_button_label(i18n, button))
-    } else {
-        nerust_settings_core::editor::current_binding_key(snapshot, target)
-            .map(|key| key.label().to_string())
+    let label = match layout {
+        Some(layout) => nerust_settings_core::editor::current_pad_binding(snapshot, target)
+            .map(|button| nerust_settings_core::labels::pad_cap(button, layout).to_string()),
+        None => nerust_settings_core::editor::current_binding_key(snapshot, target)
+            .map(|key| key.label().to_string()),
     };
     label.unwrap_or_else(|| i18n.text(UiText::Unbound))
 }
