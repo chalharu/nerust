@@ -72,6 +72,15 @@ class SensorController(
 
     fun onWindowFocusChanged(hasFocus: Boolean) {
         windowHasFocus = hasFocus
+        refreshPeripherals()
+    }
+
+    /** Re-evaluate motion/rumble gating against current focus. Called
+     * after every transition that can move key focus without touching
+     * the activity callback: capture popup show/dismiss and its focus
+     * transfers (drawer open/close included). Idempotent: registration
+     * and vibrator engage skip unchanged states. */
+    fun refreshPeripherals() {
         updateMotionRegistration()
         if (hasInputFocus()) {
             applyRumble()
