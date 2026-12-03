@@ -72,11 +72,10 @@ class SensorController(
 
     fun onWindowFocusChanged(hasFocus: Boolean) {
         windowHasFocus = hasFocus
-        if (hasFocus) {
-            updateMotionRegistration()
+        updateMotionRegistration()
+        if (hasInputFocus()) {
             applyRumble()
         } else {
-            updateMotionRegistration()
             cancelRumble()
         }
     }
@@ -111,7 +110,7 @@ class SensorController(
             TAG,
             "configure motion=$motionEnabled rumble=$rumbleEnabled " +
                 "strength=$rumbleStrengthPercent target=$rumbleTarget " +
-                "resumed=$activityResumed focus=$windowHasFocus",
+                "resumed=$activityResumed focus=$windowHasFocus interactive=${hasInputFocus()}",
         )
         updateMotionRegistration()
         applyRumble()
@@ -141,7 +140,7 @@ class SensorController(
     private fun updateMotionRegistration() {
         if (!::sensorManager.isInitialized) return
         val shouldRegister =
-            activityResumed && windowHasFocus && motionEnabled && accelerometer != null
+            activityResumed && hasInputFocus() && motionEnabled && accelerometer != null
         if (shouldRegister == sensorRegistered) return
         if (shouldRegister) {
             sensorRegistered =
@@ -202,7 +201,7 @@ class SensorController(
         val scaledIntensity =
             rumbleIntensity * rumbleStrengthPercent / 100
         val vibrator =
-            if (activityResumed && windowHasFocus && rumbleEnabled && scaledIntensity > 0) {
+            if (activityResumed && hasInputFocus() && rumbleEnabled && scaledIntensity > 0) {
                 selectVibrator()
             } else {
                 null
@@ -265,6 +264,16 @@ class SensorController(
             }
         return vibrator.takeIf(Vibrator::hasVibrator)
     }
+
+    /**
+     * App-level interactivity for motion/rumble gating: the activity
+     * window holds key focus in touch play, while the invisible
+     * gamepad-input capture window holds it whenever a pad is
+     * connected (the activity window is deliberately unfocusable
+     * then). Either counts; backgrounding clears both via onPause.
+     */
+    private fun hasInputFocus(): Boolean =
+        windowHasFocus || activity.chromeManager.isGamepadInputFocused()
 
     companion object {
         private const val TAG = "SensorController"

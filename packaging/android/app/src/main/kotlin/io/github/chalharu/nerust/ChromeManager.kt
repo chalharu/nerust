@@ -406,6 +406,13 @@ class ChromeManager(private val activity: MainActivity) {
         activity.sendMenuAction(menuEvent(action))
     }
 
+    /** Whether the invisible gamepad-input capture window currently
+     * holds key focus. SensorController gates motion/rumble on this
+     * (or the activity window): while a pad is connected the capture
+     * window owns focus by design, so activity focus alone would
+     * wrongly read as backgrounded. */
+    internal fun isGamepadInputFocused(): Boolean = gamepadInputView?.hasFocus() == true
+
     fun dismissChromePopups() {
         clearDrawerWindowReferences()
         drawerFullScreenPopup?.setOnDismissListener(null)
