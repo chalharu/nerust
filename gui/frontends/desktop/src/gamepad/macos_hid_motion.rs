@@ -44,9 +44,6 @@ use super::{
 
 /// Switch Pro USB/Bluetooth IDs (also spoofed by Switch-mode
 /// third-party pads, which share the report layout).
-
-/// Switch Pro USB/Bluetooth IDs (also spoofed by Switch-mode
-/// third-party pads, which share the report layout).
 const PRO_VENDOR_ID: u16 = 0x057E;
 const PRO_PRODUCT_ID: u16 = 0x2009;
 
@@ -59,9 +56,11 @@ const REPORT_BUFFER_LEN: usize = 512;
 const SAMPLE_FRESH: Duration = Duration::from_secs(1);
 
 /// One matched pad: its retained device, its report area, its stream
-/// tracker, and its latest converted sample.
+/// tracker, and its latest converted sample. Identity is the device
+/// address as an integer cookie: pointer casts in callbacks trip the
+/// needless-cast lint, while integer comparison never does.
 struct HidDevice {
-    id: NonNull<IOHIDDevice>,
+    id: usize,
     device: CFRetained<IOHIDDevice>,
     buffer: Box<[u8; REPORT_BUFFER_LEN]>,
     stream: ProImuStream,
@@ -141,7 +140,7 @@ unsafe extern "C-unwind" fn matching_callback(
     device: NonNull<IOHIDDevice>,
 ) {
     with_hub(|hub| {
-        if hub.devices.iter().any(|d| d.id == device) {
+        if hub.devices.iter().any(|d| d.id == device.addr().get()) {
             return;
         }
         // SAFETY: the manager retains matched devices for the callback.
@@ -166,7 +165,7 @@ unsafe extern "C-unwind" fn matching_callback(
             );
         }
         hub.devices.push(HidDevice {
-            id: device,
+            id: device.addr().get(),
             device: retained,
             buffer,
             stream: ProImuStream::default(),
@@ -187,7 +186,7 @@ unsafe extern "C-unwind" fn removal_callback(
     device: NonNull<IOHIDDevice>,
 ) {
     with_hub(|hub| {
-        let Some(index) = hub.devices.iter().position(|d| d.id == device) else {
+        let Some(index) = hub.devices.iter().position(|d| d.id == device.addr().get()) else {
             return;
         };
         let entry = hub.devices.remove(index);
@@ -221,11 +220,7 @@ unsafe extern "C-unwind" fn report_callback(
     }
     with_hub(|hub| {
         let now_ns = hub.epoch.elapsed().as_nanos() as u64;
-        let Some(entry) = hub
-            .devices
-            .iter_mut()
-            .find(|d| d.id.as_ptr() as *mut c_void == sender)
-        else {
+        let Some(entry) = hub.devices.iter_mut().find(|d| d.id == sender.addr()) else {
             return;
         };
         // SAFETY: `report` points at this device's registered area and
