@@ -12,9 +12,10 @@
 //! Axis note: the Switch frame is x right, y forward, z up ("gravity
 //! down" at rest reads -1 on z). The cartridge frame takes planar
 //! specific force as x right and y toward the bottom edge, so the
-//! macOS glue maps planar to `(switch_x, -switch_y)`: flat reads
-//! center, right-edge-down reads +x, far-edge-down reads +y, matching
-//! the Android reference quantity and real MBC7 hardware.
+//! macOS glue maps planar to `(switch_x, switch_y)`: flat reads
+//! center, and the signs reproduce the ADXL frame (right-edge-down
+//! reads -x, far-edge-down reads +y), matching the Android reference
+//! quantity and real MBC7 hardware.
 /// IMU report ID for the Pro Controller entry.
 pub(crate) const PRO_IMU_REPORT_ID: u8 = 0x30;
 /// Minimum usable report length (ID + counter + timestamp + 3 samples).

@@ -318,11 +318,15 @@ impl MotionSource for HidImuSource {
                     && now.duration_since(*at) < SAMPLE_FRESH
                 {
                     // Planar specific force in the cartridge frame: x
-                    // right and y toward the bottom edge, derived in
-                    // hid_imu from the Switch frame. Rotation passes
-                    // through.
+                    // right, y toward the bottom edge. The Switch frame
+                    // already reads (right, forward, up), so planar is
+                    // (switch_x, switch_y): flat reads center, and the
+                    // signs reproduce the ADXL frame (right-edge-down
+                    // reads -x, far-edge-down reads +y), matching the
+                    // Android reference path and the Apple gravity path.
+                    // Rotation passes through.
                     return Some(motion_sample(
-                        [f64::from(sample.accel[0]), f64::from(-sample.accel[1])],
+                        [f64::from(sample.accel[0]), f64::from(sample.accel[1])],
                         Some(sample.gyro.map(f64::from)),
                     ));
                 }
