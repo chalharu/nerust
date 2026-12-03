@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 import android.view.InputDevice
 import android.view.Surface as AndroidSurface
 import kotlin.math.roundToInt
@@ -106,6 +107,12 @@ class SensorController(
                 "handset", "controller" -> rumbleTarget
                 else -> "auto"
             }
+        Log.i(
+            TAG,
+            "configure motion=$motionEnabled rumble=$rumbleEnabled " +
+                "strength=$rumbleStrengthPercent target=$rumbleTarget " +
+                "resumed=$activityResumed focus=$windowHasFocus",
+        )
         updateMotionRegistration()
         applyRumble()
     }
@@ -143,10 +150,17 @@ class SensorController(
                     accelerometer,
                     SensorManager.SENSOR_DELAY_GAME,
                 )
+            Log.i(TAG, "accelerometer registered=$sensorRegistered")
             if (!sensorRegistered) activity.forwardCartridgeAcceleration(0f, 0f)
         } else {
             sensorManager.unregisterListener(this)
             sensorRegistered = false
+            Log.i(
+                TAG,
+                "accelerometer unregistered " +
+                    "resumed=$activityResumed focus=$windowHasFocus " +
+                    "motion=$motionEnabled sensor=${accelerometer != null}",
+            )
             activity.forwardCartridgeAcceleration(0f, 0f)
             // Drop the quantize cache: the next registration's first
             // sample must cross even if the device never moved.
@@ -174,6 +188,9 @@ class SensorController(
         val qx = quantizeAcceleration(sample[0])
         val qy = quantizeAcceleration(sample[1])
         if (qx == lastAccelX && qy == lastAccelY) return
+        if (lastAccelX.isNaN()) {
+            Log.i(TAG, "accelerometer streaming first=($qx, $qy)")
+        }
         lastAccelX = qx
         lastAccelY = qy
         activity.forwardCartridgeAcceleration(qx, qy)
@@ -202,6 +219,9 @@ class SensorController(
             }
         if (activeRumbleVibrator === vibrator && activeRumbleAmplitude == amplitude) return
         cancelRumble()
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "rumble engage amplitude=$amplitude target=$rumbleTarget")
+        }
         vibrator.vibrate(
             VibrationEffect.createWaveform(
                 longArrayOf(1_000L),
@@ -244,5 +264,9 @@ class SensorController(
                 device.vibrator
             }
         return vibrator.takeIf(Vibrator::hasVibrator)
+    }
+
+    companion object {
+        private const val TAG = "SensorController"
     }
 }
