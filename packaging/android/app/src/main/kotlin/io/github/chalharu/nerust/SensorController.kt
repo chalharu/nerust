@@ -269,14 +269,33 @@ class SensorController(
 
     @Suppress("DEPRECATION")
     private fun controllerVibrator(): Vibrator? {
-        val device = lastControllerDeviceId?.let(InputDevice::getDevice) ?: return null
+        val deviceId = lastControllerDeviceId
+        if (deviceId == null) {
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "controller vibrator: no controller device id seen yet")
+            }
+            return null
+        }
+        val device = InputDevice.getDevice(deviceId)
+        if (device == null) {
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "controller vibrator: device gone")
+            }
+            return null
+        }
         val vibrator =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 device.vibratorManager.defaultVibrator
             } else {
                 device.vibrator
             }
-        return vibrator.takeIf(Vibrator::hasVibrator)
+        if (!vibrator.hasVibrator()) {
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "controller vibrator: device reports no vibrator")
+            }
+            return null
+        }
+        return vibrator
     }
 
     /**
