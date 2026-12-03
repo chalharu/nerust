@@ -238,7 +238,7 @@ cargo ndk \
         if ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest; then
             break
         fi
-        if [ "${attempt}" -eq 3 ]; then
+        if [[ "${attempt}" -eq 3 ]]; then
             exit 1
         fi
         echo "gradle build attempt ${attempt}/3 failed; retrying in 30s..." >&2
