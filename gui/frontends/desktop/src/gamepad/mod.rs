@@ -13,10 +13,17 @@ use nerust_input_traits::{
     StandardButton, TRIGGER_CAPTURE_LEVEL,
 };
 
+/// Switch Pro HID IMU parsing: pure byte math, so it compiles and
+/// tests wherever needed while only macOS wires it to real reports.
+/// Excluded from non-test Linux builds to keep `-D warnings` clean.
+#[cfg(any(target_os = "macos", test))]
+mod hid_imu;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_gesture;
+#[cfg(target_os = "macos")]
+mod macos_hid_motion;
 #[cfg(target_os = "macos")]
 mod macos_motion;
 #[cfg(target_os = "macos")]
@@ -422,11 +429,13 @@ pub(crate) fn suppress_home_gesture() {
     macos_gesture::suppress_home_gesture();
 }
 
-/// Platform motion producer: GameController profile on macOS, honest
-/// absence everywhere else until the raw-HID reader lands.
+/// Platform motion producer: GameController profile on macOS, with a
+/// passive HID fallback for Switch Pro pads whose GameController motion
+/// stays dark (report `0x30` still streams). Honest absence everywhere
+/// else until per-device HID drivers land.
 pub(crate) fn motion_source() -> Box<dyn MotionSource> {
     #[cfg(target_os = "macos")]
-    return Box::new(macos_motion::GcMotionSource::default());
+    return Box::new(macos_hid_motion::FallbackMotion::new());
     #[cfg(not(target_os = "macos"))]
     return Box::new(Absent);
 }
