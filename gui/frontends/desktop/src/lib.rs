@@ -467,6 +467,12 @@ impl MainHost {
         if self.picker_active.replace(true) {
             return false;
         }
+        // Our own modal panel (NSOpenPanel / rfd) steals key while open,
+        // which surfaces as Focused(false). That loss is ours, not the user
+        // leaving the app: remember the pre-picker state so completing the
+        // picker can drop a picker-owned Focus hold instead of inheriting
+        // it into the freshly loaded ROM (stuck pause until refocus).
+        let focus_held_before = self.application.borrow().holds(PauseReason::Focus);
         let lease = self
             .application
             .borrow_mut()
@@ -486,6 +492,9 @@ impl MainHost {
             };
             if let Some(lease) = lease {
                 app.release_pause(lease);
+            }
+            if !focus_held_before {
+                app.set_pause(PauseReason::Focus, false);
             }
             drop(app);
             let _ = output.update(move |model| model.notice = error);
