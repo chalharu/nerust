@@ -619,7 +619,9 @@ impl MainHost {
             let sync = nerust_gui_shell::session::osd::OsdSyncInput {
                 tick: metrics,
                 chrome: content.chrome,
-                language: app.settings().shared.general.language,
+                // Resolve SystemDefault against the OS locale; the shell
+                // fallback is English-only (shared crates never query env).
+                language: crate::display_language(app.settings().shared.general.language),
                 now: std::time::Instant::now(),
                 width: 0,
                 height: 0,
@@ -1052,4 +1054,26 @@ pub fn run(
         host.executor().spawn(Box::pin(frame_loop(frame_main)));
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nerust_settings_core::model::language::AppLanguage;
+
+    #[test]
+    fn display_language_resolves_system_default_against_the_terminal() {
+        // Explicit choices always win; SystemDefault follows the OS
+        // locale so OSD/history rows never fall back to English while
+        // menus render Japanese.
+        assert_eq!(display_language(AppLanguage::English), AppLanguage::English);
+        assert_eq!(
+            display_language(AppLanguage::Japanese),
+            AppLanguage::Japanese
+        );
+        assert_eq!(
+            display_language(AppLanguage::SystemDefault),
+            terminal_language()
+        );
+    }
 }
