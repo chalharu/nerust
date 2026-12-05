@@ -1030,9 +1030,22 @@ impl GbcMemoryBus {
     fn transfer_hdma_block(&mut self) {
         for i in 0..16u16 {
             let byte = self.read_storage(self.hdma.src.wrapping_add(i));
-            self.write(self.hdma.dst.wrapping_add(i), byte);
+            self.write_hdma(self.hdma.dst.wrapping_add(i), byte);
         }
         self.hdma.advance();
+    }
+
+    /// HDMA engine store: the engine is not the CPU, so the OAM-DMA
+    /// CPU lock does not apply. Real hardware commits GDMA/HDMA bytes
+    /// while an OAM DMA is in flight (same convention as
+    /// `dma_write_oam`); dropping them corrupts VRAM (e.g. scene tilemaps
+    /// in Kirby Tilt 'n' Tumble). Routing and the PPU mode-3 block match
+    /// [`Self::write`].
+    fn write_hdma(&mut self, addr: u16, value: u8) {
+        match addr {
+            0x8000..=0x9FFF => self.ppu.write_vram(addr, value),
+            _ => self.write(addr, value),
+        }
     }
 
     // ── CGB double-speed ─────────────────────────────────────
@@ -1243,6 +1256,35 @@ mod tests {
 
         bus.write(0xFF55, 0x01);
 
+        assert_eq!(bus.read(0xFF55), 0xFF);
+        for offset in 0..32u16 {
+            assert_eq!(bus.ppu.read_vram(0x8000 + offset), offset as u8);
+        }
+    }
+
+    #[test]
+    fn gdma_to_vram_lands_while_oam_dma_locks_cpu_access() {
+        // Kirby Tilt 'n' Tumble fires a scene GDMA while its per-frame OAM
+        // DMA is still in flight; dropping those bytes corrupted the title
+        // flow background. The HDMA engine is not the CPU, so the OAM-DMA
+        // CPU lock must not swallow its stores.
+        let mut bus = cgb_bus();
+        for offset in 0..32u16 {
+            bus.write(0xC000 + offset, offset as u8);
+        }
+        bus.write(0xFF46, 0xC0);
+        assert!(bus.dma.is_oam_locked());
+
+        bus.write(0xFF51, 0xC0);
+        bus.write(0xFF52, 0x00);
+        bus.write(0xFF53, 0x00);
+        bus.write(0xFF54, 0x00);
+        bus.write(0xFF55, 0x01);
+
+        assert!(
+            bus.dma.is_oam_locked(),
+            "OAM DMA must still be in flight across the GDMA"
+        );
         assert_eq!(bus.read(0xFF55), 0xFF);
         for offset in 0..32u16 {
             assert_eq!(bus.ppu.read_vram(0x8000 + offset), offset as u8);
