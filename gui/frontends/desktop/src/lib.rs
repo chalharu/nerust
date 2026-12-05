@@ -467,6 +467,12 @@ impl MainHost {
         if self.picker_active.replace(true) {
             return false;
         }
+        // Our own modal panel (NSOpenPanel / rfd) steals key while open,
+        // which surfaces as Focused(false). That loss is ours, not the user
+        // leaving the app: remember the pre-picker state so completing the
+        // picker can drop a picker-owned Focus hold instead of inheriting
+        // it into the freshly loaded ROM (stuck pause until refocus).
+        let focus_held_before = self.application.borrow().holds(PauseReason::Focus);
         let lease = self
             .application
             .borrow_mut()
@@ -486,6 +492,9 @@ impl MainHost {
             };
             if let Some(lease) = lease {
                 app.release_pause(lease);
+            }
+            if !focus_held_before {
+                app.set_pause(PauseReason::Focus, false);
             }
             drop(app);
             let _ = output.update(move |model| model.notice = error);
@@ -610,7 +619,9 @@ impl MainHost {
             let sync = nerust_gui_shell::session::osd::OsdSyncInput {
                 tick: metrics,
                 chrome: content.chrome,
-                language: app.settings().shared.general.language,
+                // Resolve SystemDefault against the OS locale; the shell
+                // fallback is English-only (shared crates never query env).
+                language: crate::display_language(app.settings().shared.general.language),
                 now: std::time::Instant::now(),
                 width: 0,
                 height: 0,
@@ -1043,4 +1054,26 @@ pub fn run(
         host.executor().spawn(Box::pin(frame_loop(frame_main)));
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nerust_settings_core::model::language::AppLanguage;
+
+    #[test]
+    fn display_language_resolves_system_default_against_the_terminal() {
+        // Explicit choices always win; SystemDefault follows the OS
+        // locale so OSD/history rows never fall back to English while
+        // menus render Japanese.
+        assert_eq!(display_language(AppLanguage::English), AppLanguage::English);
+        assert_eq!(
+            display_language(AppLanguage::Japanese),
+            AppLanguage::Japanese
+        );
+        assert_eq!(
+            display_language(AppLanguage::SystemDefault),
+            terminal_language()
+        );
+    }
 }

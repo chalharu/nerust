@@ -602,4 +602,41 @@ mod tests {
         app.load_media(std::path::Path::new("second")).unwrap();
         assert!(app.state().paused);
     }
+
+    #[test]
+    fn picker_owned_focus_loss_does_not_stick_to_the_fresh_load() {
+        // open_picker sequence on macOS: the modal file panel steals key
+        // (Focused(false)) while the Modal lease is held, then the fresh
+        // ROM loads under both holds. Dropping a picker-owned Focus hold
+        // after the Modal release resumes; the user never refocuses.
+        let mut app = Application::new(transaction());
+        let focus_held_before = app.holds(PauseReason::Focus);
+        let lease = app.acquire_pause(PauseReason::Modal).unwrap();
+        app.set_pause(PauseReason::Focus, true);
+        app.load_media(std::path::Path::new("picked")).unwrap();
+        assert!(app.release_pause(lease));
+        assert!(app.state().paused);
+        if !focus_held_before {
+            app.set_pause(PauseReason::Focus, false);
+        }
+        assert!(!app.state().paused);
+    }
+
+    #[test]
+    fn pre_existing_focus_loss_survives_the_picker_round_trip() {
+        // The window was already unfocused before the menu: the picker
+        // round trip must preserve that hold so the fresh ROM stays
+        // paused until the user really returns.
+        let mut app = Application::new(transaction());
+        app.set_pause(PauseReason::Focus, true);
+        let focus_held_before = app.holds(PauseReason::Focus);
+        let lease = app.acquire_pause(PauseReason::Modal).unwrap();
+        app.load_media(std::path::Path::new("picked")).unwrap();
+        assert!(app.release_pause(lease));
+        if !focus_held_before {
+            app.set_pause(PauseReason::Focus, false);
+        }
+        assert!(app.state().paused);
+        assert!(app.holds(PauseReason::Focus));
+    }
 }

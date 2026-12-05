@@ -175,7 +175,9 @@ impl Pane {
         application: &nerust_gui_application::Application<crate::SessionAdapter>,
     ) -> Option<(u64, AppLanguage, Vec<HistoryLine>)> {
         let revision = application.session().history_revision();
-        let language = application.settings().shared.general.language;
+        // Resolve before rendering: the shell maps an unresolved
+        // SystemDefault to English for row content.
+        let language = crate::display_language(application.settings().shared.general.language);
         self.needs_refresh(revision, language).then(|| {
             (
                 revision,

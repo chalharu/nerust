@@ -476,7 +476,11 @@ impl FramePort for SessionAdapter {
         self.session.swap_frame_buffer();
         let input = nerust_gui_shell::session::osd::PushInput {
             policy: self.session.transient_policy(),
-            language: self.session.settings_snapshot().shared.general.language,
+            // Raw choice would leave SystemDefault unresolved (shell
+            // falls back to English); resolve at the edge like Android.
+            language: crate::display_language(
+                self.session.settings_snapshot().shared.general.language,
+            ),
             now: std::time::Instant::now(),
             tick: self.metrics(),
         };
