@@ -4212,7 +4212,7 @@ dependencies = [
 [[package]]
 name = "panechord"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=dbcac21f68493fe9d483b1e428f851b40b4275f6#dbcac21f68493fe9d483b1e428f851b40b4275f6"
 dependencies = [
  "panechord-gtk",
  "panechord-macros",
@@ -4224,7 +4224,7 @@ dependencies = [
 [[package]]
 name = "panechord-gtk"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=dbcac21f68493fe9d483b1e428f851b40b4275f6#dbcac21f68493fe9d483b1e428f851b40b4275f6"
 dependencies = [
  "futures",
  "gtk4",
@@ -4233,13 +4233,13 @@ dependencies = [
  "panechord-runtime",
  "panechord-surface-macos",
  "raw-window-handle",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "panechord-macos"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=dbcac21f68493fe9d483b1e428f851b40b4275f6#dbcac21f68493fe9d483b1e428f851b40b4275f6"
 dependencies = [
  "futures",
  "objc2 0.6.5",
@@ -4251,7 +4251,7 @@ dependencies = [
 [[package]]
 name = "panechord-macros"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=dbcac21f68493fe9d483b1e428f851b40b4275f6#dbcac21f68493fe9d483b1e428f851b40b4275f6"
 dependencies = [
  "panechord-markup",
  "panechord-runtime",
@@ -4265,7 +4265,7 @@ dependencies = [
 [[package]]
 name = "panechord-markup"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=dbcac21f68493fe9d483b1e428f851b40b4275f6#dbcac21f68493fe9d483b1e428f851b40b4275f6"
 dependencies = [
  "panechord-runtime",
  "schemars",
@@ -4278,7 +4278,7 @@ dependencies = [
 [[package]]
 name = "panechord-native"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=dbcac21f68493fe9d483b1e428f851b40b4275f6#dbcac21f68493fe9d483b1e428f851b40b4275f6"
 dependencies = [
  "panechord-gtk",
  "panechord-macos",
@@ -4288,7 +4288,7 @@ dependencies = [
 [[package]]
 name = "panechord-runtime"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=dbcac21f68493fe9d483b1e428f851b40b4275f6#dbcac21f68493fe9d483b1e428f851b40b4275f6"
 dependencies = [
  "futures",
  "futures-timer",
@@ -4298,7 +4298,7 @@ dependencies = [
 [[package]]
 name = "panechord-surface-macos"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=dbcac21f68493fe9d483b1e428f851b40b4275f6#dbcac21f68493fe9d483b1e428f851b40b4275f6"
 dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -4308,7 +4308,7 @@ dependencies = [
 [[package]]
 name = "panechord-tao"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=dbcac21f68493fe9d483b1e428f851b40b4275f6#dbcac21f68493fe9d483b1e428f851b40b4275f6"
 dependencies = [
  "futures",
  "gtk",
@@ -4324,7 +4324,7 @@ dependencies = [
  "rfd",
  "tao",
  "window_clipboard",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
