@@ -101,7 +101,7 @@ kotlin {
 }
 
 dependencies {
-    val composeBomVersion = "2026.11.01"
+    val composeBomVersion = "2026.12.00"
     val material3Version = "1.5.0"
     val composeBom = platform("androidx.compose:compose-bom:$composeBomVersion")
     val documentFileVersion = "1.1.0"
