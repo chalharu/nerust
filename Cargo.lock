@@ -2843,10 +2843,11 @@ dependencies = [
 
 [[package]]
 name = "muda"
-version = "0.22.0"
+version = "0.22.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a775675be5389020a44c56efbdf3bbea8b97f47dfdd325e6c5c5213797a7e0aa"
+checksum = "3e7609cfd65ff44fcff6158e8213370778297a978c1bc0633be63a79b8900a73"
 dependencies = [
+ "block2 0.6.2",
  "crossbeam-channel",
  "dpi",
  "gtk",
@@ -2856,6 +2857,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "objc2-ui-kit 0.3.2",
  "png",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
@@ -4212,7 +4214,7 @@ dependencies = [
 [[package]]
 name = "panechord"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=4d5e918f2fc12ee1c3a961f255ee743033825e32#4d5e918f2fc12ee1c3a961f255ee743033825e32"
 dependencies = [
  "panechord-gtk",
  "panechord-macros",
@@ -4224,7 +4226,7 @@ dependencies = [
 [[package]]
 name = "panechord-gtk"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=4d5e918f2fc12ee1c3a961f255ee743033825e32#4d5e918f2fc12ee1c3a961f255ee743033825e32"
 dependencies = [
  "futures",
  "gtk4",
@@ -4233,13 +4235,13 @@ dependencies = [
  "panechord-runtime",
  "panechord-surface-macos",
  "raw-window-handle",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "panechord-macos"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=4d5e918f2fc12ee1c3a961f255ee743033825e32#4d5e918f2fc12ee1c3a961f255ee743033825e32"
 dependencies = [
  "futures",
  "objc2 0.6.5",
@@ -4251,7 +4253,7 @@ dependencies = [
 [[package]]
 name = "panechord-macros"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=4d5e918f2fc12ee1c3a961f255ee743033825e32#4d5e918f2fc12ee1c3a961f255ee743033825e32"
 dependencies = [
  "panechord-markup",
  "panechord-runtime",
@@ -4265,7 +4267,7 @@ dependencies = [
 [[package]]
 name = "panechord-markup"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=4d5e918f2fc12ee1c3a961f255ee743033825e32#4d5e918f2fc12ee1c3a961f255ee743033825e32"
 dependencies = [
  "panechord-runtime",
  "schemars",
@@ -4278,7 +4280,7 @@ dependencies = [
 [[package]]
 name = "panechord-native"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=4d5e918f2fc12ee1c3a961f255ee743033825e32#4d5e918f2fc12ee1c3a961f255ee743033825e32"
 dependencies = [
  "panechord-gtk",
  "panechord-macos",
@@ -4288,7 +4290,7 @@ dependencies = [
 [[package]]
 name = "panechord-runtime"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=4d5e918f2fc12ee1c3a961f255ee743033825e32#4d5e918f2fc12ee1c3a961f255ee743033825e32"
 dependencies = [
  "futures",
  "futures-timer",
@@ -4298,7 +4300,7 @@ dependencies = [
 [[package]]
 name = "panechord-surface-macos"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=4d5e918f2fc12ee1c3a961f255ee743033825e32#4d5e918f2fc12ee1c3a961f255ee743033825e32"
 dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -4308,7 +4310,7 @@ dependencies = [
 [[package]]
 name = "panechord-tao"
 version = "0.1.0-dev"
-source = "git+https://github.com/chalharu/panechord?rev=5cc7d23e67d4c684b1179182b06bbc7c0ce28913#5cc7d23e67d4c684b1179182b06bbc7c0ce28913"
+source = "git+https://github.com/chalharu/panechord?rev=4d5e918f2fc12ee1c3a961f255ee743033825e32#4d5e918f2fc12ee1c3a961f255ee743033825e32"
 dependencies = [
  "futures",
  "gtk",
@@ -4324,7 +4326,7 @@ dependencies = [
  "rfd",
  "tao",
  "window_clipboard",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4971,9 +4973,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

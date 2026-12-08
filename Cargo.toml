@@ -204,7 +204,7 @@ objc2-core-haptics = { version = "=0.3.2" }
 objc2-foundation = { version = "=0.3.2" }
 objc2-game-controller = { version = "=0.3.2" }
 objc2-io-kit = { version = "=0.3.2" }
-panechord = { git = "https://github.com/chalharu/panechord", rev = "5cc7d23e67d4c684b1179182b06bbc7c0ce28913" }
+panechord = { git = "https://github.com/chalharu/panechord", rev = "4d5e918f2fc12ee1c3a961f255ee743033825e32" }
 png = { version = "=0.18.1" }
 pollster = { version = "=1.0.3" }
 raw-window-handle = { version = "=0.6.2" }
@@ -213,7 +213,7 @@ serde = { default-features = false, version = "=1.0.229" }
 serde-saphyr = { version = "=2.2.0" }
 serde-value = { version = "=0.7.0" }
 serde_bytes = { version = "=0.11.19" }
-serde_json = { version = "=1.0.154" }
+serde_json = { version = "=1.0.157" }
 sha2 = { version = "=0.11.3" }
 simple_logger = { version = "=5.2.0" }
 smallvec = { version = "=1.16.6" }
