@@ -204,7 +204,7 @@ objc2-core-haptics = { version = "=0.3.2" }
 objc2-foundation = { version = "=0.3.2" }
 objc2-game-controller = { version = "=0.3.2" }
 objc2-io-kit = { version = "=0.3.2" }
-panechord = { git = "https://github.com/chalharu/panechord", rev = "4d5e918f2fc12ee1c3a961f255ee743033825e32" }
+panechord = { git = "https://github.com/chalharu/panechord", rev = "bdaf5ed329340357aca88d7efefc62eb62a56735" }
 png = { version = "=0.18.1" }
 pollster = { version = "=1.0.3" }
 raw-window-handle = { version = "=0.6.2" }
