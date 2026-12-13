@@ -100,7 +100,35 @@ root:
           argument: {bind: {path: fullscreen_arg, source: External}}
           enabled: {bind: {path: available, source: External}}
   content:
-    type: Native
-    id: screen
-    factory: crate::view::screen
-    value: {bind: {path: screen, source: External}}
+    type: StackLayout
+    id: main_content
+    children:
+      - type: Native
+        id: screen
+        factory: crate::view::screen
+        value: {bind: {path: screen, source: External}}
+      # Error notice as a framework Dialog, not a second Window: the
+      # backends render this as a modal sheet (macOS `beginSheet`),
+      # an input-blocking centered overlay (tao), or a modal transient
+      # window (GTK) — never a full-size sibling of the game screen.
+      # Both footer buttons acknowledge; Escape/Return follow the
+      # dialog-owner HIG wiring (Return = OK, Escape = Cancel).
+      - type: Dialog
+        id: error_dialog
+        title: {bind: {path: error_title, source: External}}
+        open: {bind: {path: error_open, source: External, mode: TwoWay}}
+        content:
+          type: StackLayout
+          id: error_content
+          padding: 20
+          gap: 12
+          children:
+            - type: Label
+              id: error_text
+              text: {bind: {path: error_text, source: External}}
+            - type: DialogFooter
+              id: error_actions
+              accept_text: {bind: {path: error_ok, source: External}}
+              accept_command: dismiss_error
+              cancel_text: {bind: {path: error_cancel, source: External}}
+              cancel_command: dismiss_error

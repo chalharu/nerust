@@ -21,6 +21,7 @@ pub(crate) enum Intent {
     Pause(bool),
     Session(SessionAction),
     Fullscreen,
+    DismissError,
     Quit,
 }
 pub(crate) type Dispatch = Rc<dyn Fn(Intent) -> bool>;
@@ -170,6 +171,15 @@ pub(crate) struct Model {
     pub screen: Option<ImageFrame>,
     pub state: ApplicationState,
     pub notice: Option<String>,
+    /// Error sheet state: the pending `notice` moves here when the frame
+    /// loop shows it as the main-window `Dialog`. The `open` binding is
+    /// TwoWay so a native sheet close writes back; the host reconciles
+    /// the pause lease and Shell gate on that edge.
+    pub error_open: bool,
+    pub error_title: String,
+    pub error_text: String,
+    pub error_ok: String,
+    pub error_cancel: String,
 }
 impl Model {
     pub fn new(state: ApplicationState) -> Self {
@@ -177,11 +187,23 @@ impl Model {
             screen: None,
             state,
             notice: None,
+            error_open: false,
+            error_title: String::new(),
+            error_text: String::new(),
+            error_ok: String::new(),
+            error_cancel: String::new(),
         }
     }
 }
 pub(crate) fn screen(view: &View, parent: &Parent, id: &str, source: Binding<Option<ImageFrame>>) {
     view.surface(parent, id, source);
+}
+
+/// Native sheet close writes back through the TwoWay `open` binding.
+/// Pure state flip; the frame loop reconciles the pause lease and the
+/// Shell modal gate, and the dismiss command runs the same cleanup.
+fn write_error_open(state: &mut Model, open: bool) {
+    state.error_open = open;
 }
 
 #[derive(Clone)]
@@ -235,6 +257,11 @@ struct Presentation {
     ppu_arg: Binding<Intent>,
     fullscreen_arg: Binding<Intent>,
     inert_arg: Binding<Intent>,
+    error_title: Binding<String>,
+    error_text: Binding<String>,
+    error_ok: Binding<String>,
+    error_cancel: Binding<String>,
+    error_open: Binding<bool>,
     model: Store<Model>,
     actions: Actions,
 }
@@ -250,6 +277,24 @@ impl Presentation {
                 }
             },
             argument,
+        )
+    }
+    /// Error sheet acknowledge: both footer buttons (and the native sheet
+    /// close via the TwoWay `open` write-back) converge on
+    /// `Intent::DismissError`. Always enabled; the host makes dismissal
+    /// idempotent so a second edge (native close plus poll reconcile)
+    /// never double-ACKs the Shell gate.
+    fn command_dismiss_error(&self, _: Binding<String>) -> Command {
+        let actions = self.actions.clone();
+        self.model.command(
+            |_| true,
+            move |_, ()| {
+                let dispatch = actions.borrow().clone();
+                if let Some(dispatch) = dispatch {
+                    dispatch(Intent::DismissError);
+                }
+            },
+            Binding::constant(()),
         )
     }
 }
@@ -309,6 +354,11 @@ pub(crate) fn build(model: Store<Model>, menus: Store<MenuModel>, actions: Actio
         // Separators never dispatch; About is inert by construction (the
         // native panel owns it), so it fills the type without a meaning.
         inert_arg: constant(Intent::About),
+        error_title: model.bind(|model| model.error_title.clone(), None),
+        error_text: model.bind(|model| model.error_text.clone(), None),
+        error_ok: model.bind(|model| model.error_ok.clone(), None),
+        error_cancel: model.bind(|model| model.error_cancel.clone(), None),
+        error_open: model.bind(|model| model.error_open, Some(write_error_open)),
         model,
         actions,
     };
@@ -319,6 +369,91 @@ pub(crate) fn build(model: Store<Model>, menus: Store<MenuModel>, actions: Actio
 mod tests {
     use super::*;
     use crate::session::test_fixture::loaded_adapter;
+
+    struct TestExecutor;
+    impl panechord::Executor for TestExecutor {
+        fn spawn(&self, _: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>) {
+            panic!("view dispatch must not spawn async work");
+        }
+    }
+
+    /// Bare presentation for command tests: constant bindings, live Store.
+    fn presentation(state_closed: bool, actions: Actions) -> Presentation {
+        let state = nerust_gui_application::ApplicationState {
+            loaded: true,
+            paused: false,
+            user_paused: false,
+            closed: state_closed,
+        };
+        Presentation {
+            screen: Binding::constant(None),
+            available: Binding::constant(true),
+            loaded: Binding::constant(true),
+            pause_enabled: Binding::constant(true),
+            resume_enabled: Binding::constant(false),
+            load_active_enabled: Binding::constant(false),
+            slot_submenu_enabled: Binding::constant(false),
+            settings_shortcut: Binding::constant(None),
+            quit_shortcut: Binding::constant(None),
+            file_title: Binding::constant(String::new()),
+            emulation_title: Binding::constant(String::new()),
+            quit_label: Binding::constant(String::new()),
+            open_label: Binding::constant(String::new()),
+            close_label: Binding::constant(String::new()),
+            settings_label: Binding::constant(String::new()),
+            pause_label: Binding::constant(String::new()),
+            resume_label: Binding::constant(String::new()),
+            reset_label: Binding::constant(String::new()),
+            states_title: Binding::constant(String::new()),
+            create_slot_label: Binding::constant(String::new()),
+            save_active_slot_label: Binding::constant(String::new()),
+            load_active_slot_label: Binding::constant(String::new()),
+            select_slot_title: Binding::constant(String::new()),
+            save_slot_title: Binding::constant(String::new()),
+            load_slot_title: Binding::constant(String::new()),
+            delete_slot_title: Binding::constant(String::new()),
+            debugger_label: Binding::constant(String::new()),
+            history_label: Binding::constant(String::new()),
+            ppu_label: Binding::constant(String::new()),
+            fullscreen_label: Binding::constant(String::new()),
+            select_slot_nodes: Binding::constant(Vec::new()),
+            save_slot_nodes: Binding::constant(Vec::new()),
+            load_slot_nodes: Binding::constant(Vec::new()),
+            delete_slot_nodes: Binding::constant(Vec::new()),
+            quit_arg: Binding::constant(Intent::Quit),
+            open_arg: Binding::constant(Intent::Open),
+            close_arg: Binding::constant(Intent::Session(
+                nerust_gui_application::SessionAction::Unload,
+            )),
+            settings_arg: Binding::constant(Intent::Settings),
+            pause_arg: Binding::constant(Intent::Pause(true)),
+            resume_arg: Binding::constant(Intent::Pause(false)),
+            reset_arg: Binding::constant(Intent::Session(
+                nerust_gui_application::SessionAction::Reset,
+            )),
+            create_slot_arg: Binding::constant(Intent::Session(
+                nerust_gui_application::SessionAction::CreateSlot,
+            )),
+            save_active_slot_arg: Binding::constant(Intent::Session(
+                nerust_gui_application::SessionAction::SaveState,
+            )),
+            load_active_slot_arg: Binding::constant(Intent::Session(
+                nerust_gui_application::SessionAction::LoadState,
+            )),
+            debugger_arg: Binding::constant(Intent::Debugger),
+            history_arg: Binding::constant(Intent::History),
+            ppu_arg: Binding::constant(Intent::Ppu),
+            fullscreen_arg: Binding::constant(Intent::Fullscreen),
+            inert_arg: Binding::constant(Intent::About),
+            error_title: Binding::constant(String::new()),
+            error_text: Binding::constant(String::new()),
+            error_ok: Binding::constant(String::new()),
+            error_cancel: Binding::constant(String::new()),
+            error_open: Binding::constant(false),
+            model: Store::new(Model::new(state), std::rc::Rc::new(TestExecutor)),
+            actions,
+        }
+    }
 
     #[test]
     fn skeleton_leaves_carry_localized_labels_and_gating() {
@@ -434,7 +569,7 @@ mod tests {
 
     #[test]
     fn model_constructor_starts_blank() {
-        // Content-free start: no screen, no notice, state carried through.
+        // Content-free start: no screen, no notice, error sheet closed.
         let state = nerust_gui_application::ApplicationState {
             loaded: true,
             paused: false,
@@ -445,88 +580,21 @@ mod tests {
         assert_eq!(model.state, state);
         assert!(model.screen.is_none());
         assert!(model.notice.is_none());
+        assert!(!model.error_open);
+        assert!(model.error_title.is_empty());
+        assert!(model.error_text.is_empty());
+        assert!(model.error_ok.is_empty());
+        assert!(model.error_cancel.is_empty());
+        // Native sheet close writes back through the TwoWay binding.
+        let mut model = model;
+        write_error_open(&mut model, true);
+        assert!(model.error_open);
+        write_error_open(&mut model, false);
+        assert!(!model.error_open);
     }
-
     #[test]
     fn command_choose_routes_intent_through_installed_dispatch() {
         // Pure dispatch helper: installed actions receive the typed intent.
-        struct TestExecutor;
-        impl panechord::Executor for TestExecutor {
-            fn spawn(&self, _: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>) {
-                panic!("menu dispatch must not spawn async work");
-            }
-        }
-        fn presentation(state_closed: bool, actions: Actions) -> Presentation {
-            let state = nerust_gui_application::ApplicationState {
-                loaded: true,
-                paused: false,
-                user_paused: false,
-                closed: state_closed,
-            };
-            Presentation {
-                screen: Binding::constant(None),
-                available: Binding::constant(true),
-                loaded: Binding::constant(true),
-                pause_enabled: Binding::constant(true),
-                resume_enabled: Binding::constant(false),
-                load_active_enabled: Binding::constant(false),
-                slot_submenu_enabled: Binding::constant(false),
-                settings_shortcut: Binding::constant(None),
-                quit_shortcut: Binding::constant(None),
-                file_title: Binding::constant(String::new()),
-                emulation_title: Binding::constant(String::new()),
-                quit_label: Binding::constant(String::new()),
-                open_label: Binding::constant(String::new()),
-                close_label: Binding::constant(String::new()),
-                settings_label: Binding::constant(String::new()),
-                pause_label: Binding::constant(String::new()),
-                resume_label: Binding::constant(String::new()),
-                reset_label: Binding::constant(String::new()),
-                states_title: Binding::constant(String::new()),
-                create_slot_label: Binding::constant(String::new()),
-                save_active_slot_label: Binding::constant(String::new()),
-                load_active_slot_label: Binding::constant(String::new()),
-                select_slot_title: Binding::constant(String::new()),
-                save_slot_title: Binding::constant(String::new()),
-                load_slot_title: Binding::constant(String::new()),
-                delete_slot_title: Binding::constant(String::new()),
-                debugger_label: Binding::constant(String::new()),
-                history_label: Binding::constant(String::new()),
-                ppu_label: Binding::constant(String::new()),
-                fullscreen_label: Binding::constant(String::new()),
-                select_slot_nodes: Binding::constant(Vec::new()),
-                save_slot_nodes: Binding::constant(Vec::new()),
-                load_slot_nodes: Binding::constant(Vec::new()),
-                delete_slot_nodes: Binding::constant(Vec::new()),
-                quit_arg: Binding::constant(Intent::Quit),
-                open_arg: Binding::constant(Intent::Open),
-                close_arg: Binding::constant(Intent::Session(
-                    nerust_gui_application::SessionAction::Unload,
-                )),
-                settings_arg: Binding::constant(Intent::Settings),
-                pause_arg: Binding::constant(Intent::Pause(true)),
-                resume_arg: Binding::constant(Intent::Pause(false)),
-                reset_arg: Binding::constant(Intent::Session(
-                    nerust_gui_application::SessionAction::Reset,
-                )),
-                create_slot_arg: Binding::constant(Intent::Session(
-                    nerust_gui_application::SessionAction::CreateSlot,
-                )),
-                save_active_slot_arg: Binding::constant(Intent::Session(
-                    nerust_gui_application::SessionAction::SaveState,
-                )),
-                load_active_slot_arg: Binding::constant(Intent::Session(
-                    nerust_gui_application::SessionAction::LoadState,
-                )),
-                debugger_arg: Binding::constant(Intent::Debugger),
-                history_arg: Binding::constant(Intent::History),
-                ppu_arg: Binding::constant(Intent::Ppu),
-                fullscreen_arg: Binding::constant(Intent::Fullscreen),
-                inert_arg: Binding::constant(Intent::About),
-                model: Store::new(Model::new(state), std::rc::Rc::new(TestExecutor)),
-                actions,
-            }
-        }
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let capture = seen.clone();
         let actions: Actions = std::rc::Rc::new(std::cell::RefCell::new(Some(std::rc::Rc::new(
@@ -551,6 +619,32 @@ mod tests {
         assert!(
             !shut
                 .command_choose(Binding::constant(Intent::Quit))
+                .invoke()
+        );
+    }
+
+    #[test]
+    fn command_dismiss_error_routes_even_without_dispatch() {
+        // Sheet acknowledge: installed actions receive DismissError; with no
+        // dispatch the tap still succeeds (host reconcile covers the rest).
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let capture = seen.clone();
+        let actions: Actions = std::rc::Rc::new(std::cell::RefCell::new(Some(std::rc::Rc::new(
+            move |intent| {
+                capture.borrow_mut().push(intent);
+                true
+            },
+        )
+            as Dispatch)));
+        let live = presentation(false, actions);
+        let command = live.command_dismiss_error(Binding::constant(String::new()));
+        assert!(command.invoke());
+        assert_eq!(*seen.borrow(), vec![Intent::DismissError]);
+        // Missing dispatch still succeeds; host reconcile is idempotent.
+        let quiet = presentation(false, std::rc::Rc::new(std::cell::RefCell::new(None)));
+        assert!(
+            quiet
+                .command_dismiss_error(Binding::constant(String::new()))
                 .invoke()
         );
     }

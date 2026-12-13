@@ -1,5 +1,4 @@
 mod debugger;
-mod error;
 mod gamepad;
 mod history;
 mod ppu;
@@ -14,6 +13,7 @@ use nerust_gui_application::{Application, FramePort, PauseLease, PauseReason};
 use nerust_gui_runtime::settings::{HostBackendCapabilities, SettingsPaths};
 use nerust_gui_shell::context::FrontendContext;
 use nerust_gui_shell::session::KeyboardShortcut;
+use nerust_settings_core::i18n::{I18n, UiText};
 use nerust_settings_core::model::input::ShortcutAction;
 #[cfg(target_os = "macos")]
 use panechord::RunnerBuilderExtMacOS;
@@ -97,9 +97,10 @@ struct MainHost {
     host: Rc<dyn panechord::WindowHost<panechord::backend::View>>,
     session: panechord::Session,
     executor: Rc<dyn panechord::Executor>,
-    error_window: Rc<RefCell<Option<panechord::backend::WeakView>>>,
-    error_lease: Rc<RefCell<Option<PauseLease>>>,
-    error_notice: panechord::Binding<Option<String>>,
+    /// Error sheet lease plus its Shell-gate flag: `Some` while the
+    /// main-window Dialog shows, with `true` when the text came from the
+    /// Shell modal queue (needs `modal_closed` on dismiss).
+    error_lease: Rc<RefCell<Option<(PauseLease, bool)>>>,
     last_surface_size: Rc<Cell<Option<(u32, u32)>>>,
 }
 
@@ -115,6 +116,7 @@ impl MainHost {
             view::Intent::History => self.open_history(),
             view::Intent::Settings => self.open_settings(),
             view::Intent::Open => self.open_picker(),
+            view::Intent::DismissError => self.dismiss_error(),
             view::Intent::Pause(paused) => self.handle_pause(paused),
             view::Intent::Session(action) => self.handle_session(action),
             view::Intent::Fullscreen => self.handle_fullscreen(),
@@ -788,50 +790,76 @@ impl MainHost {
         }
     }
 
-    // Error-dialog coordinator (desktop owner of the Shell ModalQueue gate).
+    // Error-sheet coordinator (desktop owner of the Shell ModalQueue gate).
     // The Shell pump (`advance_frame` -> `pump_osd` -> `pump_modal`) queues
     // batches; this loop is the only taker, mirroring Android's
-    // `ErrorDialogController::poll_show`/`on_dismissed`. One error window at
-    // a time: the window's close runs the ACK (`modal_closed`) and releases
-    // the Modal pause lease (Application owns pause, like the settings and
-    // file-picker leases). A separate window keeps the main View's content
-    // (the Native screen surface) and Model untouched.
+    // `ErrorDialogController::poll_show`/`on_dismissed`. The notice shows as
+    // the main-window Dialog sheet (see `ui/main.yaml`), never as a second
+    // Window: one sheet at a time, ACK (`modal_closed`) and pause release
+    // run on dismiss, and a native sheet close converges through the same
+    // cleanup via the TwoWay `open` write-back below.
     fn poll_error_dialog(&self) {
-        // Error dialog: one window at a time. A live window owns its text;
-        // the close hook below ACKs the queue gate and releases pause.
-        // Batches already taken but unshowable (shutdown, build or
-        // registration failure) fall back to `notice` so no batch is
-        // lost with the gate left open.
-        let window_live = self
-            .error_window
-            .borrow()
-            .as_ref()
-            .and_then(panechord::backend::WeakView::upgrade)
-            .is_some();
-        if !window_live
-            && !self.application.borrow().state().closed
-            && let Some((detail, from_modal)) = self.next_error_batch()
-        {
-            let opened = self.open_error_window(detail.clone(), from_modal);
-            // Shutdown raced the take: the gate is already released
-            // above and the text survives through `notice`.
-            if opened.is_none() && self.application.borrow().state().closed {
-                if from_modal {
-                    self.application.borrow_mut().session_mut().modal_closed();
-                }
-                if let Some(lease) = self.error_lease.borrow_mut().take() {
-                    self.application.borrow_mut().release_pause(lease);
-                }
-                let _ = self.model.update(move |model| {
-                    model.notice = Some(detail);
-                });
-            }
+        // Native sheet close lands here: the TwoWay `open` write-back flips
+        // the flag with no command, so reconcile the lease and Shell gate.
+        if !self.model.with(|model| model.error_open) && self.error_lease.borrow().is_some() {
+            self.dismiss_error();
         }
+        if self.model.with(|model| model.error_open) || self.application.borrow().state().closed {
+            return;
+        }
+        let Some((detail, from_modal)) = self.next_error_batch() else {
+            return;
+        };
+        let Some(lease) = self
+            .application
+            .borrow_mut()
+            .acquire_pause(PauseReason::Modal)
+        else {
+            // Practically unreachable (fails only when closed, checked
+            // above, or on lease-sequence exhaustion): release the taken
+            // gate at once and keep the text as notice so the batch is
+            // neither lost nor wedged.
+            if from_modal {
+                self.application.borrow_mut().session_mut().modal_closed();
+            }
+            let _ = self.model.update(move |model| model.notice = Some(detail));
+            return;
+        };
+        self.error_lease.borrow_mut().replace((lease, from_modal));
+        let language = self.application.borrow().settings().shared.general.language;
+        let i18n = I18n::new(crate::display_language(language));
+        let title = i18n.text(UiText::Error);
+        let ok = i18n.text(UiText::Ok);
+        let cancel = i18n.text(UiText::Cancel);
+        let _ = self.model.update(move |model| {
+            if !from_modal && model.notice.as_deref() == Some(detail.as_str()) {
+                model.notice = None;
+            }
+            model.error_title = title;
+            model.error_text = detail;
+            model.error_ok = ok;
+            model.error_cancel = cancel;
+            model.error_open = true;
+        });
+    }
+
+    /// Dismiss the error sheet: footer buttons dispatch here, and the poll
+    /// loop calls it for a native sheet close. Idempotent: the lease take
+    /// singles out the first edge, so a native close plus the reconcile
+    /// (or a double click) never double-ACKs the Shell gate.
+    fn dismiss_error(&self) -> bool {
+        let _ = self.model.update(|model| model.error_open = false);
+        if let Some((lease, from_modal)) = self.error_lease.borrow_mut().take() {
+            if from_modal {
+                self.application.borrow_mut().session_mut().modal_closed();
+            }
+            self.application.borrow_mut().release_pause(lease);
+        }
+        true
     }
 
     fn next_error_batch(&self) -> Option<(String, bool)> {
-        // Borrow-gated: `get()` clones the notice String, so only
-        // project it when a notice is actually pending.
+        // Borrow-gated: only clone the notice text when one is pending.
         self.application
             .borrow_mut()
             .session_mut()
@@ -840,97 +868,14 @@ impl MainHost {
             .or_else(|| {
                 self.model
                     .with(|model| model.notice.is_some())
-                    .then(|| self.error_notice.get())
+                    .then(|| self.model.with(|model| model.notice.clone()))
                     .flatten()
                     .map(|notice| (notice, false))
             })
     }
-
-    fn open_error_window(&self, detail: String, from_modal: bool) -> Option<()> {
-        let shown = detail.clone();
-        let lease = self
-            .application
-            .borrow_mut()
-            .acquire_pause(PauseReason::Modal)?;
-        self.error_lease.borrow_mut().replace(lease);
-        let language = self.application.borrow().settings().shared.general.language;
-        let pane = error::Pane::new(language, detail.clone(), self.executor.clone());
-        let open_view = match pane.build() {
-            Ok(view) => view,
-            Err(failure) => {
-                if from_modal {
-                    self.application.borrow_mut().session_mut().modal_closed();
-                }
-                if let Some(lease) = self.error_lease.borrow_mut().take() {
-                    self.application.borrow_mut().release_pause(lease);
-                }
-                let _ = self.model.update(move |model| {
-                    model.notice = Some(failure);
-                });
-                return None;
-            }
-        };
-        let weak = open_view.downgrade();
-        let close = weak.clone();
-        let closed_app = self.application.clone();
-        let closed_lease = self.error_lease.clone();
-        let closed_window = self.error_window.clone();
-        if let Err(failure) = self.host.register_view_with_hooks(
-            &self.session,
-            "error",
-            &open_view,
-            panechord::WindowHooks {
-                confirm: Rc::new(|| Box::pin(async { true })),
-                cancel: Rc::new(|| {}),
-                // No in-flight work: the batch text is already
-                // taken, so shutdown drain returns at once.
-                drain: Rc::new(|| Box::pin(async {})),
-                close: Rc::new(move || {
-                    if let Some(view) = close.upgrade() {
-                        view.close();
-                    }
-                }),
-            },
-        ) {
-            open_view.close();
-            if from_modal {
-                self.application.borrow_mut().session_mut().modal_closed();
-            }
-            if let Some(lease) = self.error_lease.borrow_mut().take() {
-                self.application.borrow_mut().release_pause(lease);
-            }
-            let _ = self.model.update(move |model| {
-                model.notice = Some(failure);
-            });
-            return None;
-        }
-        open_view.on_close_request(Rc::new(move || {
-            if let Some(view) = weak.upgrade() {
-                view.close();
-            }
-        }));
-        open_view.on_close(Rc::new(move || {
-            if from_modal {
-                closed_app.borrow_mut().session_mut().modal_closed();
-            }
-            if let Some(lease) = closed_lease.borrow_mut().take() {
-                closed_app.borrow_mut().release_pause(lease);
-            }
-            closed_window.replace(None);
-        }));
-        self.error_window.replace(Some(open_view.downgrade()));
-        if !from_modal {
-            let _ = self.model.update(move |model| {
-                if model.notice.as_deref() == Some(&shown) {
-                    model.notice = None;
-                }
-            });
-        }
-        Some(())
-    }
 }
 
-/// Owned frame loop: polls menus, frames, aux panes, and the error dialog
+/// Owned frame loop: polls menus, frames, aux panes, and the error sheet
 /// once per tick until the main view or the application closes.
 async fn frame_loop(host: MainHost) {
     while host.weak_view.upgrade().is_some() && !host.application.borrow().state().closed {
@@ -1001,9 +946,6 @@ pub fn run(
         let actions = Rc::new(RefCell::new(None));
         let menus = Store::new(view::MenuModel::new(&application.borrow()), host.executor());
         let view = view::build(model.clone(), menus.clone(), actions.clone());
-        // Projected binding: `snapshot()` would clone the screen image every
-        // tick; this only clones the notice text.
-        let error_notice = model.bind(|model| model.notice.clone(), None);
         let main = MainHost {
             application: application.clone(),
             model: model.clone(),
@@ -1023,9 +965,7 @@ pub fn run(
             executor: host.executor(),
             host: host.clone(),
             session: session.clone(),
-            error_window: Rc::new(RefCell::new(None)),
             error_lease: Rc::new(RefCell::new(None)),
-            error_notice,
             last_surface_size: Rc::new(Cell::new(None)),
         };
         let dispatch_main = main.clone();
