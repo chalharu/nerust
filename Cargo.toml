@@ -154,7 +154,7 @@ gl = { default-features = false, version = "=0.14.0" }
 glutin = { version = "=0.32.3" }
 hound = { version = "=3.5.1" }
 inventory = { version = "=0.3.25" }
-jni = { version = "=0.22.4" }
+jni = { version = "=0.22.5" }
 log = { default-features = false, version = "=0.4.35" }
 nerust_console_input = { path = "console/input" }
 nerust_core_traits = { path = "traits/core" }
