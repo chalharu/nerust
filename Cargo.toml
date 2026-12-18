@@ -228,4 +228,4 @@ windows-sys = { features = ["Win32_Storage_FileSystem"], version = "=0.101.0" }
 winit = { version = "=0.30.13" }
 x11-dl = { version = "=2.21.0" }
 zerocopy = { features = ["derive"], version = "=0.8.66" }
-zip = { default-features = false, features = ["deflate"], version = "=9.9.0" }
+zip = { default-features = false, features = ["deflate"], version = "=9.10.0" }
