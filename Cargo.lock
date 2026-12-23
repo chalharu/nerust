@@ -97,7 +97,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -586,7 +586,7 @@ version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bd63e33452ffdafd39924c4f05a5dd1e94db646c779c6bd59148a3d95fff5ad4"
 dependencies = [
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "x11rb",
 ]
 
@@ -1891,7 +1891,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "log",
  "presser",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "windows",
 ]
 
@@ -2181,7 +2181,7 @@ dependencies = [
  "iced_widget",
  "iced_winit",
  "image",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -2198,7 +2198,7 @@ dependencies = [
  "num-traits",
  "rustc-hash 2.1.3",
  "smol_str 0.2.2",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "web-time",
 ]
 
@@ -2244,7 +2244,7 @@ dependencies = [
  "log",
  "raw-window-handle",
  "rustc-hash 2.1.3",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "unicode-segmentation",
 ]
 
@@ -2268,7 +2268,7 @@ dependencies = [
  "iced_tiny_skia",
  "iced_wgpu",
  "log",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -2281,7 +2281,7 @@ dependencies = [
  "iced_core",
  "iced_futures",
  "raw-window-handle",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -2317,7 +2317,7 @@ dependencies = [
  "iced_graphics",
  "log",
  "rustc-hash 2.1.3",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "wgpu 27.0.1",
 ]
 
@@ -2332,7 +2332,7 @@ dependencies = [
  "num-traits",
  "ouroboros",
  "rustc-hash 2.1.3",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "unicode-segmentation",
 ]
 
@@ -2346,7 +2346,7 @@ dependencies = [
  "iced_program",
  "log",
  "rustc-hash 2.1.3",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tracing",
  "wasm-bindgen-futures",
  "web-sys",
@@ -2549,7 +2549,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "windows-link 0.100.0",
 ]
 
@@ -2858,7 +2858,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-ui-kit 0.3.2",
  "png",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "windows-sys 0.61.2",
 ]
 
@@ -2895,7 +2895,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "rustc-hash 1.1.0",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "unicode-ident",
 ]
 
@@ -2921,7 +2921,7 @@ dependencies = [
  "once_cell",
  "rustc-hash 1.1.0",
  "spirv",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "unicode-ident",
 ]
 
@@ -2934,7 +2934,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "indexmap",
  "rustc-hash 1.1.0",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -3051,7 +3051,7 @@ dependencies = [
  "nerust_render_traits",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "typetag",
 ]
 
@@ -3100,7 +3100,7 @@ dependencies = [
  "nerust_render_traits",
  "nerust_sound_filter",
  "nerust_timer",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -3118,7 +3118,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "smallvec",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "typetag",
 ]
 
@@ -3172,7 +3172,7 @@ dependencies = [
  "rmp-serde",
  "serde",
  "serde_bytes",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "typetag",
 ]
 
@@ -3219,7 +3219,7 @@ version = "0.1.0-dev"
 dependencies = [
  "gl",
  "log",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -3241,7 +3241,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde-value",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "typetag",
 ]
 
@@ -3267,7 +3267,7 @@ dependencies = [
  "nerust_system_traits",
  "rmp-serde",
  "serde",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "time",
 ]
 
@@ -3281,7 +3281,7 @@ dependencies = [
  "nerust_settings_core",
  "nerust_system_traits",
  "serde",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "typetag",
 ]
 
@@ -3292,7 +3292,7 @@ dependencies = [
  "downcast-rs 2.0.2",
  "serde",
  "strum",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -3313,7 +3313,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "strum",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "typetag",
 ]
 
@@ -3363,7 +3363,7 @@ dependencies = [
  "rmp-serde",
  "serde",
  "serde_bytes",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "time",
  "windows-sys 0.101.0",
  "zip",
@@ -3388,7 +3388,7 @@ dependencies = [
  "nerust_render_ntsc",
  "nerust_render_traits",
  "raw-window-handle",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -3459,7 +3459,7 @@ dependencies = [
  "png",
  "serde",
  "serde-saphyr",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -3549,7 +3549,7 @@ dependencies = [
  "nerust_input_traits",
  "nerust_render_traits",
  "nerust_settings_traits",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -4657,7 +4657,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
  "libredox",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -5144,7 +5144,7 @@ dependencies = [
  "log",
  "memmap2",
  "rustix 1.1.6",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "wayland-backend",
  "wayland-client",
  "wayland-csd-frame",
@@ -5428,11 +5428,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
 dependencies = [
- "thiserror-impl 2.0.21",
+ "thiserror-impl 2.0.24",
 ]
 
 [[package]]
@@ -5448,9 +5448,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6094,7 +6094,7 @@ dependencies = [
  "raw-window-handle",
  "rustc-hash 1.1.0",
  "smallvec",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "wgpu-core-deps-windows-linux-android 27.0.0",
  "wgpu-hal 27.0.4",
  "wgpu-types 27.0.1",
@@ -6125,7 +6125,7 @@ dependencies = [
  "raw-window-handle",
  "rustc-hash 1.1.0",
  "smallvec",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
  "wgpu-core-deps-windows-linux-android 30.0.2",
@@ -6186,7 +6186,7 @@ dependencies = [
  "portable-atomic-util",
  "raw-window-handle",
  "renderdoc-sys",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "wgpu-types 27.0.1",
 ]
 
@@ -6235,7 +6235,7 @@ dependencies = [
  "renderdoc-sys",
  "smallvec",
  "static_assertions",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "wasm-bindgen",
  "wayland-sys",
  "web-sys",
@@ -6266,7 +6266,7 @@ dependencies = [
  "bytemuck",
  "js-sys",
  "log",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "web-sys",
 ]
 
@@ -6328,7 +6328,7 @@ dependencies = [
  "clipboard_wayland",
  "clipboard_x11",
  "raw-window-handle",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
 ]
 
 [[package]]

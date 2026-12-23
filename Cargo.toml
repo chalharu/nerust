@@ -220,7 +220,7 @@ smallvec = { version = "=1.16.6" }
 softbuffer = { version = "=0.4.8" }
 strum = { features = ["derive"], version = "=0.28.0" }
 sys-locale = { version = "=0.3.2" }
-thiserror = { version = "=2.0.21" }
+thiserror = { version = "=2.0.24" }
 time = { version = "=0.3.55" }
 typetag = { version = "=0.2.23" }
 wgpu = { version = "=30.0.2" }
