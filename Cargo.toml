@@ -223,7 +223,7 @@ sys-locale = { version = "=0.3.2" }
 thiserror = { version = "=2.0.21" }
 time = { version = "=0.3.55" }
 typetag = { version = "=0.2.23" }
-wgpu = { version = "=30.0.2" }
+wgpu = { version = "=31.0.1" }
 windows-sys = { features = ["Win32_Storage_FileSystem"], version = "=0.101.0" }
 winit = { version = "=0.30.13" }
 x11-dl = { version = "=2.21.0" }
