@@ -115,7 +115,7 @@ dependencies {
     // ComponentActivity for the standalone settings screen (lifecycle +
     // back dispatcher owners without hand-rolled registries). Pinned to
     // the version the BOM already resolves so the lockfile stands.
-    val activityComposeVersion = "1.13.0"
+    val activityComposeVersion = "1.13.1"
     val orgJsonVersion = "20240303"
 
     implementation(composeBom)
