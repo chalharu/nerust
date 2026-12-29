@@ -1,10 +1,10 @@
 
-FROM rust:1.100.1-slim@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS builder
+FROM rust:1.101.0-slim@sha256:80ef3a39857119e38e07dec5b547e64e0834a0454a94786fd3b4addf82d18f97 AS builder
 RUN cargo install cargo-llvm-cov --locked --version=0.8.7 \
     && cargo install cargo-nextest --locked --version=0.9.143 \
     --no-default-features --features=default-no-update
 
-FROM rust:1.100.1-slim@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819
+FROM rust:1.101.0-slim@sha256:80ef3a39857119e38e07dec5b547e64e0834a0454a94786fd3b4addf82d18f97
 
 # hadolint ignore=DL3002
 USER 0
